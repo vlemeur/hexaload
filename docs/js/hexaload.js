@@ -56,12 +56,18 @@ function hexaTable(rows, cols) {
   return `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
 }
 
+/* Models hidden from the intro hold-out cards (they stay in the full tables
+ * on the Methodology page). timestral_lora_209m: the published adapter scores
+ * below the zero-shot model on the 2026 hold-out (MASE 0.311 vs 0.161). */
+const HOLDOUT_HIDDEN = new Set(["timestral_lora_209m"]);
+
 /* ---- Results on 2026 (hold-out table) ---- */
 async function renderHoldout(el) {
   try {
     const d = await hexaFetch("results.json");
     if (!d.holdout) throw new Error("no holdout");
     const rows = d.holdout
+      .filter(r => !HOLDOUT_HIDDEN.has(r.model))
       .slice()
       .sort((a, b) => a.mase_mean - b.mase_mean);
     el.innerHTML = '<div class="holdout-cards">' + rows.map((r, i) =>
