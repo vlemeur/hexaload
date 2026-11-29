@@ -230,6 +230,18 @@ def finetune_lora(
         val_starts = np.linspace(lo, n - H, num=min(32, n - H - lo), endpoint=False)
         val_starts = val_starts.astype(np.int64)
 
+    def val_loss(starts: np.ndarray) -> float:
+        # chunked: one big val batch OOMs on a full MPS pool after hours of
+        # training (this crashed the final step eval of a 1000-step run)
+        parts = np.array_split(starts, max(1, -(-len(starts) // 8)))
+        tot = 0.0
+        with torch.no_grad():
+            for p in parts:
+                tot += float(batch_loss(p)) * len(p)
+                if pipe.device.type == "mps":
+                    torch.mps.empty_cache()
+        return tot / len(starts)
+
     losses: list[float] = []
     val_hist: list[tuple[int, float]] = []
     best_step, best_val, best_state = -1, float("inf"), None
@@ -244,8 +256,15 @@ def finetune_lora(
         elif step % max(1, n_steps // 10) == 0:
             logger.info("lora step %d/%d pinball %.1f", step, n_steps, losses[-1])
         if val_starts is not None and (step % ckpt_every == 0 or step == n_steps - 1):
-            with torch.no_grad():
-                vloss = float(batch_loss(val_starts))
+            if pipe.device.type == "mps":
+                torch.mps.empty_cache()  # return the fragmented pool first
+            try:
+                vloss = val_loss(val_starts)
+            except torch.OutOfMemoryError:
+                logger.warning(
+                    "lora step %d/%d: val eval OOM — ckpt skipped", step, n_steps
+                )
+                continue
             val_hist.append((step, vloss))
             logger.info("lora step %d/%d val pinball %.1f", step, n_steps, vloss)
             if vloss < best_val:

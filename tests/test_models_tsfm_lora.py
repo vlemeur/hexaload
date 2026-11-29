@@ -184,6 +184,39 @@ def test_finetune_lora_val_tail_and_determinism(
     assert h1["losses"] == h2["losses"]  # same seed -> same run
 
 
+def test_finetune_lora_val_oom_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A val eval that OOMs (full MPS pool after hours of training) must not
+    kill the run: the ckpt is skipped, training completes, no best restore."""
+
+    def oom_on_big_batch(pipe, context, prediction_length, known_covariates=None, **kw):
+        if np.asarray(context).shape[0] > 4:  # train batch is 2, val chunks are 8
+            raise torch.OutOfMemoryError("mps pool full")
+        return fake_forecast_grad(
+            pipe, context, prediction_length, known_covariates, **kw
+        )
+
+    monkeypatch.setattr(tsfm_lora, "_forecast_grad", oom_on_big_batch)
+    X, y = make_xy()
+    h = finetune_lora(
+        _fresh_injected_pipe(),
+        y,
+        X,
+        lr=1e-3,
+        n_steps=4,
+        batch=2,
+        train_context_hours=32,
+        horizon=4,
+        seed=0,
+        val_tail_hours=48,
+        ckpt_every=2,
+    )
+    assert len(h["losses"]) == 4  # training completed
+    assert h["val"] == []  # every val eval OOMed -> skipped
+    assert h["best_step"] == -1  # nothing to restore
+
+
 def _write_adapter(tmp_path, r: int) -> tuple:
     """Save an adapter (rank r, lora_B=0.5) + its config; return (path, sha)."""
     import hashlib
