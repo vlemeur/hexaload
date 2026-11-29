@@ -11,6 +11,7 @@ CPU × 7 days). Regenerate with ``just site-curves``.
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 from pathlib import Path
@@ -52,14 +53,44 @@ WINDOW_H = 24 * 365
 logger = logging.getLogger(__name__)
 
 
+def _fresh_enough(out: Path, today_paris: pd.Timestamp) -> bool:
+    """True if ``out`` already covers up to yesterday (Paris). The daily CI
+    passes --skip-if-fresh: a second run the same day must not pay the 7-day
+    replay twice (GitHub sometimes delivers both the morning and the evening
+    cron on the same day)."""
+    if not out.exists():
+        return False
+    try:
+        last = json.loads(out.read_text())["days"][-1]["date"]
+    except Exception:
+        return False
+    yesterday = (today_paris - pd.Timedelta(days=1)).date().isoformat()
+    return bool(last) and last >= yesterday
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--skip-if-fresh",
+        action="store_true",
+        help="exit 0 without recomputing when accuracy.json already covers up "
+        "to yesterday Paris (idempotent per day; the daily CI passes this)",
+    )
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    today = pd.Timestamp.now(tz="UTC").tz_convert("Europe/Paris").normalize()
+    if args.skip_if_fresh and _fresh_enough(OUT, today):
+        logger.info(
+            "accuracy.json already covers >= %s — nothing to do",
+            (today - pd.Timedelta(days=1)).date(),
+        )
+        return 0
+
     y, ref, wx_hist, _src = load_targets()
     X, manifest = load_features()
     params = load_best_params(ROOT / "results/tuning/best_params.yaml")
     exo = exogenous_columns(manifest)
 
-    today = pd.Timestamp.now(tz="UTC").tz_convert("Europe/Paris").normalize()
     days = [today - pd.Timedelta(days=k) for k in range(1, N_DAYS + 1)][::-1]
 
     out: dict = {"days": []}
