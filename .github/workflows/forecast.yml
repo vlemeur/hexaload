@@ -27,13 +27,21 @@ name: forecast
         required: false
         default: "60"
         type: string
+      date:
+        description: "Target day J to forecast (YYYY-MM-DD, Paris). Default: tomorrow Paris. Pass a past date to backfill a missed day (as_of = J-1 12:00 Paris is then in the past — no leakage); forces a recompute."
+        required: false
+        type: string
 
 permissions:
   contents: write  # push the forecast JSON to main
 
 concurrency:
   group: forecast
-  cancel-in-progress: false
+  # Delayed crons can overlap; a newer run supersedes an older one (the wide
+  # guard windows + explicit target day make every non-skipped run produce the
+  # same J, so cancelling the older one loses nothing and avoids two
+  # concurrent jobs racing on the same push).
+  cancel-in-progress: true
 
 jobs:
   forecast:
@@ -139,22 +147,33 @@ jobs:
       # (idempotent by date). Evening run (17:50): re-forecast tomorrow with
       # the 17:00 Paris freeze — by then RTE's prevision_j1 for J is published,
       # so our models get the same information time as the reference.
-      - name: Forecast tomorrow (freeze J-1 12:00, refreshed 17:00 Paris)
+      - name: Forecast target day (default tomorrow; freeze J-1 12:00, refreshed 17:00 Paris)
         if: ${{ success() && steps.guard.outputs.skip != 'true' && steps.update.outputs.status }}
         run: |
-          # explicit target day (tomorrow Paris): a cron delayed by GitHub
-          # still forecasts the right J, and as_of = J-1 12:00/17:00 Paris is
-          # then in the past — no leakage. Morning stays idempotent (no --force).
-          J=$(date -d "TZ=\"Europe/Paris\" tomorrow" +%F)
+          # explicit target day: default tomorrow Paris — a cron delayed by
+          # GitHub still forecasts the right J, and as_of = J-1 12:00/17:00
+          # Paris is then in the past — no leakage. A manual run can pass a
+          # specific J (e.g. backfill a missed day) via the `date` input; it
+          # then forces a recompute. Morning stays idempotent (no --force).
+          J="$TARGET_DATE"
+          if [ -z "$J" ]; then
+            J=$(date -d "TZ=\"Europe/Paris\" tomorrow" +%F)
+          else
+            echo "manual target day J=$J"
+          fi
           if [ "$MODE" = "evening" ]; then
             echo "evening re-run: target $J, freeze 17:00 Paris"
             uv run --locked python scripts/forecast.py --force --date "$J" --freeze-hour 17
+          elif [ -n "$TARGET_DATE" ]; then
+            echo "manual run: target $J, freeze 12:00 Paris on J-1"
+            uv run --locked python scripts/forecast.py --force --date "$J"
           else
-            echo "morning run: target $J, freeze 12:00 Paris on J-1"
+            echo "morning run: target $J, freeze 12:00 Paris on J-1 (idempotent, no --force)"
             uv run --locked python scripts/forecast.py --date "$J"
           fi
         env:
           HF_HUB_OFFLINE: "0"
+          TARGET_DATE: "${{ inputs.date }}"
       # Save the HF cache AFTER the forecast downloaded the weights (same
       # restore-early/save-late split as the data cache).
       - name: Save HF model weights
@@ -192,7 +211,26 @@ jobs:
           git add docs/data/forecasts/ docs/data/monitoring/ docs/data/accuracy.json || true
           if git diff --cached --quiet; then
             echo "no new data JSON — nothing to push"
-          else
-            git commit -m "chore(data): daily push — forecast, monitoring, accuracy $(date +%F) [skip ci]"
-            git push
+            exit 0
           fi
+          # commit first: the generated JSONs dirty the working tree and
+          # `git rebase` requires a clean one
+          git commit -m "chore(data): daily push — forecast, monitoring, accuracy $(date +%F) [skip ci]"
+          # The runner checked out main at job start; a push landing while this
+          # job runs (a user commit or an overlapping delayed cron) makes a
+          # plain `git push` fail non-fast-forward and the whole run is lost
+          # (seen 2026-11-29: forecast + accuracy computed, push rejected, day
+          # never published). Rebase the data-only commit on top of origin/main
+          # (always clean — the bot only touches docs/data/) and retry.
+          for attempt in 1 2 3; do
+            git fetch origin
+            git rebase origin/main || exit 1
+            if git push; then
+              echo "pushed (attempt $attempt)"
+              exit 0
+            fi
+            echo "push rejected (attempt $attempt) — rebased, retrying"
+            sleep 5
+          done
+          echo "ERROR: git push failed after 3 attempts"
+          exit 1
