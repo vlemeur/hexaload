@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 from pathlib import Path
 
 import pandas as pd
@@ -54,6 +55,17 @@ N_DAYS = 7
 WINDOW_H = 24 * 365
 
 logger = logging.getLogger(__name__)
+
+
+def _sanitize(obj):
+    """NaN/Inf -> None, recursively (strict JSON has no NaN literal)."""
+    if isinstance(obj, dict):
+        return {k: _sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
 
 
 def _fresh_enough(out: Path, today_paris: pd.Timestamp) -> bool:
@@ -150,17 +162,33 @@ def main() -> int:
             columns=columns,
         )
 
+        y_test = y.reindex(test)
+        has_actual = y_test.notna()
+        if not has_actual.any():
+            # actuals not published yet (e.g. first hours of a freshly cached
+            # month on the real-time feed) — never score a day with no actual
+            logger.warning("skip %s: no actuals available", target.date())
+            continue
+        partial = not bool(has_actual.all())
+        if partial:
+            logger.warning(
+                "%s: actuals missing for %d/24 h — scoring on the %d available hours",
+                target.date(),
+                int((~has_actual).sum()),
+                int(has_actual.sum()),
+            )
         day: dict = {
             "date": str(target_paris.date()),
             "freeze_hour": freeze_hour,
             "drop_features": sorted(drop),
-            "actual": [float(v) for v in y.reindex(test)],
+            "n_actual_hours": int(has_actual.sum()),
+            "partial": partial,
+            "actual": [float(v) for v in y_test],
             "rte_d1": [None if pd.isna(v) else float(v) for v in ref.reindex(test)],
             "models": {},
             "mase": {},
             "crps": {},
         }
-        y_test = y.reindex(test)
         for name in MODELS:
             p = dict(params.get(name, {}))
             if name == "timestral_lora_209m":
@@ -197,10 +225,14 @@ def main() -> int:
             if q is not None:
                 day["models"][name]["q05"] = [float(v) for v in q["q0.05"]]
                 day["models"][name]["q95"] = [float(v) for v in q["q0.95"]]
-                samples = sample_quantiles(q, DEFAULT_QUANTILES, N_SAMPLES, seed=0)
-                day["crps"][name] = float(crps(y_test, samples))
+                samples = sample_quantiles(
+                    q.loc[has_actual], DEFAULT_QUANTILES, N_SAMPLES, seed=0
+                )
+                day["crps"][name] = float(crps(y_test[has_actual], samples))
             day["mase"][name] = float(
-                mase(y_test, pred, y_train=y_train, sp=DEFAULT_SP)
+                mase(
+                    y_test[has_actual], pred[has_actual], y_train=y_train, sp=DEFAULT_SP
+                )
             )
             logger.info(
                 "%s %s MASE %.3f CRPS %.0f",
@@ -210,14 +242,22 @@ def main() -> int:
                 day["crps"].get(name, float("nan")),
             )
         rte_pred = ref.reindex(test)
-        if rte_pred.notna().any():
+        if (rte_pred.notna() & has_actual).any():
             day["mase"]["rte_prevision_j1"] = float(
-                mase(y.reindex(test), rte_pred, y_train=y_train, sp=DEFAULT_SP)
+                mase(
+                    y_test[has_actual],
+                    rte_pred[has_actual],
+                    y_train=y_train,
+                    sp=DEFAULT_SP,
+                )
             )
         out["days"].append(day)
 
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps(out) + "\n")
+    # Strict JSON: NaN/Inf -> None first, then allow_nan=False so a poisoned
+    # payload fails the pipeline loudly instead of being published (JS's
+    # JSON.parse rejects NaN literals and silently falls back to a stale copy)
+    OUT.write_text(json.dumps(_sanitize(out), allow_nan=False) + "\n")
     logger.info("wrote %s (%d days)", OUT, len(out["days"]))
     return 0
 
