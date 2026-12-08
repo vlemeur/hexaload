@@ -116,7 +116,7 @@ def main() -> int:
         # CI checkout has no results/ (gitignored): keep the committed results.json
         logger.info("no results/ in checkout — keeping committed %s", results_path)
     else:
-        results_path.write_text(json.dumps(data_json, indent=1, default=str))
+        results_path.write_text(json.dumps(data_json, indent=1, default=str) + "\n")
     for stale in ("results.md", "benchmark.md", "holdout.md", "tuning.md"):
         p = DOCS / stale
         if p.exists():

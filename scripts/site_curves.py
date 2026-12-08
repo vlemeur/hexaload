@@ -1,7 +1,9 @@
 """Generate ``docs/data/accuracy.json``: a replay of the last 7 days — for each
-day D, the same production forecast made at D-1 12:00 Paris (freeze), horizon
-24 h, for the foundation model + the classic GBM, against actuals and RTE's
-D-1 forecast. Fetched client-side by the site's Accuracy section.
+day D, the same production forecast that was actually published for D (morning
+12:00 Paris freeze, or the evening 17:00 re-run — read back from
+docs/data/forecasts/<D>.json), horizon 24 h, for the foundation model + the
+classic GBM, against actuals and RTE's D-1 forecast. Fetched client-side by
+the site's Accuracy section.
 
 Runs offline on the data/processed cache EXCEPT the live weather for the days
 that are not yet in the archive — those use the archive as-of runs (exactly
@@ -20,6 +22,7 @@ import pandas as pd
 
 from hexaload.backtest.load import exogenous_columns, load_features, load_targets
 from hexaload.backtest.recursive import (
+    FREEZE_HOUR_PARIS,
     block_for,
     build_future_features,
     freeze_as_of,
@@ -93,17 +96,34 @@ def main() -> int:
 
     days = [today - pd.Timedelta(days=k) for k in range(1, N_DAYS + 1)][::-1]
 
+    # published forecasts: the judge must replay the version actually published
+    # each day (morning 12:00 freeze or the evening 17:00 re-run), read back
+    # from docs/data/forecasts/<D>.json — freeze hour and dropped features
+    fc_dir = ROOT / "docs/data/forecasts"
+
     out: dict = {"days": []}
     for target_paris in days:
         target = target_paris.tz_convert("UTC")
-        as_of = freeze_as_of(target)
+        freeze_hour = FREEZE_HOUR_PARIS
+        drop: set[str] = set()
+        pub_path = fc_dir / f"{target_paris.date()}.json"
+        if pub_path.exists():
+            pub = json.loads(pub_path.read_text())
+            freeze_hour = pd.Timestamp(pub["as_of"]).tz_convert("Europe/Paris").hour
+            drop = set(pub.get("drop_features") or [])
+        elif freeze_hour == FREEZE_HOUR_PARIS:
+            # no published JSON for that day: default replay = 12:00 freeze,
+            # same rule as scripts/forecast.py at that freeze
+            drop = {"lag_rte_prevision_j1"}
+        as_of = freeze_as_of(target, freeze_hour)
         if as_of >= y.index.max():
             logger.info("skip %s: not enough actuals yet", target.date())
             continue
         test = pd.date_range(target, periods=24, freq="h", tz="UTC")
         block = block_for(as_of, test)  # contiguous as_of+1h .. target+23h
         y_train = y.loc[:as_of].iloc[-WINDOW_H:]
-        X_train = apply_as_of(X, manifest, as_of).loc[y_train.index]
+        columns = [c for c in X.columns if c not in drop]
+        X_train = apply_as_of(X, manifest, as_of).loc[y_train.index, columns]
 
         # weather for the target day: archive if covered (as-of run, like a
         # real D-1 forecast that day), else live API as fallback
@@ -127,11 +147,13 @@ def main() -> int:
             y=y,
             wx=wx_all,
             prevision_j1=ref,
-            columns=X.columns,
+            columns=columns,
         )
 
         day: dict = {
             "date": str(target_paris.date()),
+            "freeze_hour": freeze_hour,
+            "drop_features": sorted(drop),
             "actual": [float(v) for v in y.reindex(test)],
             "rte_d1": [None if pd.isna(v) else float(v) for v in ref.reindex(test)],
             "models": {},
@@ -166,7 +188,7 @@ def main() -> int:
                     prevision_j1=ref,
                     as_of=as_of,
                     block=block,
-                    columns=X.columns,
+                    columns=columns,
                     quantiles=DEFAULT_QUANTILES,
                 )
                 pred = pred_full.reindex(test)
@@ -195,7 +217,7 @@ def main() -> int:
         out["days"].append(day)
 
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps(out))
+    OUT.write_text(json.dumps(out) + "\n")
     logger.info("wrote %s (%d days)", OUT, len(out["days"]))
     return 0
 

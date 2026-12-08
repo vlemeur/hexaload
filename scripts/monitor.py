@@ -45,11 +45,13 @@ def main() -> int:
     if df.empty:
         logger.info("no scored days yet")
         daily_path = args.out / "daily.json"
-        daily_path.write_text(json.dumps({"days": []}))
+        daily_path.write_text(json.dumps({"days": []}) + "\n")
     else:
         # NaN -> None via object dtype: a bare NaN would be invalid strict JSON
         daily_path = args.out / "daily.json"
-        daily_path.write_text(json.dumps({"days": json_records(df)}, default=str))
+        daily_path.write_text(
+            json.dumps({"days": json_records(df)}, default=str) + "\n"
+        )
         logger.info("scored %d days -> %s", len(df), daily_path)
 
     # status: latest published forecast + is RTE's D-1 available for it?
@@ -62,7 +64,7 @@ def main() -> int:
             rte_ok = any(v is not None for v in (j.get("rte_d1") or []))
     status = compute_status(args.forecasts, rte_available=rte_ok)
     status_path = args.out / "status.json"
-    status_path.write_text(json.dumps(status, indent=1))
+    status_path.write_text(json.dumps(status, indent=1) + "\n")
     logger.info("status: %s (%s) -> %s", status["status"], status["date"], status_path)
     return 0
 
