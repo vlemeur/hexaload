@@ -45,6 +45,14 @@ predictions back as lags — the same recursive scheme the daily job uses.
 Where RTE's forecast is not yet available at the 12:00 freeze, the models
 use the 24 h load lag as its proxy.
 
+> Live status (Dec 2026). During the late-November cold snap the published
+> forecasts degraded: the exogenous-only TSFM under-forecast the load-level
+> shift (mean bias up to -2.8 GW, MASE up to 1.7), while the GBM hit a
+> train/serve skew — its RTE-forecast feature is masked at the 12:00 freeze,
+> ahead of RTE's publication. Both quantified; fixes: a no-RTE-feature GBM
+> served at the morning freeze, and Pages rebuilds on data pushes so this
+> window stays current. Backtest results above remain the reference benchmark.
+
 <div id="accuracy-chart">Loading…</div>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>

@@ -2,6 +2,14 @@ name: CI
 
 "on":
   push:
+    branches: [main]
+    # Data-only pushes from the forecast bot (forecast JSON, monitoring,
+    # accuracy curves) must not burn a lint+test run: the bot never touches
+    # code. pages.yml still fires on docs/** so the site stays current.
+    paths-ignore:
+      - "docs/data/forecasts/**"
+      - "docs/data/monitoring/**"
+      - "docs/data/accuracy.json"
 
 permissions:
   contents: read

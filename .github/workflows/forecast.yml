@@ -2,7 +2,9 @@ name: forecast
 
 # Daily D-1 forecast, published ~11:50 Paris time as a JSON push to main
 # (docs/data/forecasts/<J>.json) — the /live/ section of the site fetches it
-# client-side, so no site rebuild is needed. At 17:50 Paris the run re-forecasts
+# client-side, AND the push (no [skip ci]) triggers pages.yml so the deployed
+# site stays current; ci.yml paths-ignores the data-only pushes so lint/test
+# skip them. At 17:50 Paris the run re-forecasts
 # tomorrow with a 17:00 freeze, once RTE's prevision_j1 is out (same information
 # time as the reference). Every non-skipped run also regenerates the 7-day
 # accuracy curves (docs/data/accuracy.json, scripts/site_curves.py
@@ -215,7 +217,7 @@ jobs:
           fi
           # commit first: the generated JSONs dirty the working tree and
           # `git rebase` requires a clean one
-          git commit -m "chore(data): daily push — forecast, monitoring, accuracy $(date +%F) [skip ci]"
+          git commit -m "chore(data): daily push — forecast, monitoring, accuracy $(date +%F)"
           # The runner checked out main at job start; a push landing while this
           # job runs (a user commit or an overlapping delayed cron) makes a
           # plain `git push` fail non-fast-forward and the whole run is lost
