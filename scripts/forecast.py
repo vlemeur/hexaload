@@ -3,7 +3,10 @@
 Single fit per model on data available at the **freeze time on J-1** (default
 12:00 Paris; the daily 17:50 re-run uses ``--freeze-hour 17 --force`` once RTE's
 ``prevision_j1`` is published, so the served forecast matches RTE's information
-time): train window = last 365 days before the freeze.
+time): train window = last 365 days before the freeze. At the 12:00 freeze
+RTE's ``prevision_j1`` for the target day is not out yet, so feature models are
+served WITHOUT ``lag_rte_prevision_j1`` (``--drop-features``) — the 17:00
+re-run keeps the full feature set.
 Writes ``docs/data/forecasts/<J>.json`` with, per model, the D-1 (h=24) median +
 90 % band (q05/q95) and the D+7 (h=168) median curve. The site's Forecast charts
 fetch this file client-side — a JSON push updates the site without a rebuild.
@@ -94,6 +97,16 @@ def main() -> int:
         "the 17:50 re-run uses 17 once RTE's prevision_j1 is published)",
     )
     parser.add_argument(
+        "--drop-features",
+        default=None,
+        help="comma-separated feature columns to drop for feature models. "
+        "Default at the 12:00 freeze: lag_rte_prevision_j1 — RTE's prevision_j1 "
+        "for the target day is published only later on J-1, so the feature is "
+        "masked on the second half of the target day and the served model must "
+        "be trained without it (train/serve skew); the 17:00 re-run keeps the "
+        "full feature set. Pass an empty string to keep all features.",
+    )
+    parser.add_argument(
         "--no-live-weather",
         dest="live_weather",
         action="store_false",
@@ -111,6 +124,13 @@ def main() -> int:
     target = target_paris.tz_convert("UTC")
     date_label = str(target_paris.date())
     as_of = freeze_as_of(target, args.freeze_hour)
+    if args.drop_features is None:
+        # 12:00 freeze: RTE's prevision_j1 for J is published only later on J-1,
+        # so lag_rte_prevision_j1 is NaN (proxied) on the afternoon/evening peak
+        # of the target day — serve the variant trained without it
+        drop = {"lag_rte_prevision_j1"} if args.freeze_hour == FREEZE_HOUR else set()
+    else:
+        drop = {s.strip() for s in args.drop_features.split(",") if s.strip()}
     out_path = OUT_DIR / f"{date_label}.json"
     y, ref, wx_hist, _src = load_targets()
     if out_path.exists() and not args.force:
@@ -120,7 +140,7 @@ def main() -> int:
             dates = sorted(
                 {p.stem for p in OUT_DIR.glob("*.json") if p.name != "index.json"}
             )
-            index_path.write_text(json.dumps({"dates": dates}))
+            index_path.write_text(json.dumps({"dates": dates}) + "\n")
         # RTE publishes prevision_j1 for J later on J-1: fill it in without
         # re-running the models when it becomes available
         payload = json.loads(out_path.read_text())
@@ -130,7 +150,7 @@ def main() -> int:
             v is None for v in payload.get("rte_d1", [])
         ):
             payload["rte_d1"] = rte_now
-            out_path.write_text(json.dumps(payload))
+            out_path.write_text(json.dumps(payload) + "\n")
             logger.info("filled rte_d1 for %s (RTE published)", date_label)
         return 0
 
@@ -148,7 +168,8 @@ def main() -> int:
 
     y_train_all = y.loc[:as_of]
     y_train = y_train_all.iloc[-WINDOW_H:]
-    X_train = apply_as_of(X, manifest, as_of).loc[y_train.index]
+    columns = [c for c in X.columns if c not in drop]
+    X_train = apply_as_of(X, manifest, as_of).loc[y_train.index, columns]
 
     test_d1 = pd.date_range(target, periods=24, freq="h", tz="UTC")
     test_full = pd.date_range(target, periods=168, freq="h", tz="UTC")
@@ -188,7 +209,7 @@ def main() -> int:
             y=y,
             wx=wx_all,
             prevision_j1=ref,
-            columns=X.columns,
+            columns=columns,
         )
     except ValueError as exc:
         raise SystemExit(
@@ -211,6 +232,8 @@ def main() -> int:
     payload: dict = {
         "date": date_label,
         "as_of": str(as_of),
+        "freeze_hour": args.freeze_hour,
+        "drop_features": sorted(drop),
         "horizon_h": 24,
         "horizon_long_h": len(test_d7),
         "models": {},
@@ -248,7 +271,7 @@ def main() -> int:
                 prevision_j1=ref,
                 as_of=as_of,
                 block=block,
-                columns=X.columns,
+                columns=columns,
                 quantiles=DEFAULT_QUANTILES,
             )
             pred = pred_full.reindex(test_d1)
@@ -268,11 +291,11 @@ def main() -> int:
         logger.info("%s done (D-1 median[0]=%.0f MW)", name, pred.iloc[0])
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(payload))
+    out_path.write_text(json.dumps(payload) + "\n")
     # index of published dates (the site picks the latest)
     index_path = OUT_DIR / "index.json"
     dates = sorted({p.stem for p in OUT_DIR.glob("*.json") if p.name != "index.json"})
-    index_path.write_text(json.dumps({"dates": dates}))
+    index_path.write_text(json.dumps({"dates": dates}) + "\n")
     logger.info("wrote %s (index: %d dates)", out_path, len(dates))
     return 0
 
