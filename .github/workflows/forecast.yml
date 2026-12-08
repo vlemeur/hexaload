@@ -33,6 +33,11 @@ name: forecast
         description: "Target day J to forecast (YYYY-MM-DD, Paris). Default: tomorrow Paris. Pass a past date to backfill a missed day (as_of = J-1 12:00 Paris is then in the past — no leakage); forces a recompute."
         required: false
         type: string
+      force_curves:
+        description: "Recompute docs/data/accuracy.json even if the window already covers yesterday (bypass --skip-if-fresh)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write  # push the forecast JSON to main
@@ -203,7 +208,12 @@ jobs:
       - name: Regenerate 7-day accuracy curves
         if: ${{ success() && steps.guard.outputs.skip != 'true' && steps.update.outputs.status }}
         continue-on-error: true
-        run: uv run --locked python scripts/site_curves.py --skip-if-fresh
+        run: |
+          if [ "${{ inputs.force_curves }}" = "true" ]; then
+            uv run --locked python scripts/site_curves.py
+          else
+            uv run --locked python scripts/site_curves.py --skip-if-fresh
+          fi
         env:
           HF_HUB_OFFLINE: "0"
       - name: Push data JSON (skip if unchanged)
