@@ -18,11 +18,16 @@ function hexaCandidates(path) {
 
 async function hexaFetch(path) {
   let lastErr;
-  for (const url of hexaCandidates(path)) {
+  const urls = hexaCandidates(path);
+  for (let i = 0; i < urls.length; i++) {
     try {
-      const r = await fetch(url, { cache: "no-store" });
+      const r = await fetch(urls[i], { cache: "no-store" });
       if (!r.ok) throw new Error(String(r.status));
-      return await r.json();
+      const data = await r.json();
+      // a fallback means the primary (fresh raw JSON) failed or was invalid
+      // (e.g. NaN literals) — the page would show stale baked data: make it visible
+      if (i > 0) console.warn(`[hexaload] ${path}: primary source failed (${lastErr}) — using fallback ${urls[i]}`);
+      return data;
     } catch (e) { lastErr = e; }
   }
   throw lastErr;
