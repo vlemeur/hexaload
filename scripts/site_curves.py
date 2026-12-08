@@ -1,14 +1,18 @@
-"""Generate ``docs/data/accuracy.json``: a replay of the last 7 days — for each
-day D, the same production forecast that was actually published for D (morning
-12:00 Paris freeze, or the evening 17:00 re-run — read back from
-docs/data/forecasts/<D>.json), horizon 24 h, for the foundation model + the
-classic GBM, against actuals and RTE's D-1 forecast. Fetched client-side by
-the site's Accuracy section.
+"""Generate ``docs/data/accuracy.json``: score the PUBLISHED D-1 forecasts
+against actuals — the page shows what was really published, not a re-simulation.
 
-Runs offline on the data/processed cache EXCEPT the live weather for the days
-that are not yet in the archive — those use the archive as-of runs (exactly
-what a D-1 forecast made that day would have used). ~10-20 min (Timestral on
-CPU × 7 days). Regenerate with ``just site-curves``.
+For each of the last N_DAYS days that have BOTH a published
+``docs/data/forecasts/<D>.json`` (written by scripts/forecast.py) and at least
+one actual hour in the processed cache: read the published JSON, score the
+per-model medians against the actuals (MASE with the same 365 d y_train window
+as the monitoring, so the numbers coincide with docs/data/monitoring/daily.json),
+take ``rte_d1`` from the JSON, and approximate CRPS from the committed
+q05/median/q95 quantiles. A day without a published JSON is simply absent (no
+replay fallback — a replay used archived 00Z weather, which diverges from the
+live weather the real runs used). Fully offline, runs in seconds.
+
+``--skip-if-fresh``: exit 0 when accuracy.json already covers every expected
+day up to yesterday (idempotent per day; the daily CI passes this).
 """
 
 from __future__ import annotations
@@ -19,40 +23,24 @@ import logging
 import math
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from hexaload.backtest.load import exogenous_columns, load_features, load_targets
-from hexaload.backtest.recursive import (
-    FREEZE_HOUR_PARIS,
-    block_for,
-    build_future_features,
-    freeze_as_of,
-    recursive_predict,
-)
-from hexaload.data.fetch import fetch_openmeteo_live_national
-from hexaload.features import apply_as_of
+from hexaload.backtest.load import load_targets
 from hexaload.metrics import DEFAULT_SP, crps, mase, sample_quantiles
-from hexaload.models import DEFAULT_QUANTILES
-from hexaload.models.tsfm_lora import adapter_pointer_kwargs
-from hexaload.tuning.params import load_best_params
-from hexaload.tuning.spaces import (
-    TSFM_MODELS,
-    VARIANT_MODELS,
-    build_model,
-    build_variant,
-)
+from hexaload.monitoring.score_live import day_test_index
 
 ROOT = Path(__file__).resolve().parent.parent
-N_SAMPLES = 100  # empirical CRPS ensemble size (same as backtest/run.py)
+FORECASTS = ROOT / "docs/data/forecasts"
 OUT = ROOT / "docs/data/accuracy.json"
-# timestral_lora_209m replays from the published HF adapter, only once the git
-# pointer is committed (same rule as scripts/forecast.py DEFAULT_MODELS)
-LORA_POINTER = ROOT / "docs/data/lora_adapter.json"
-MODELS = ("timestral_209m", "hgb_features_ewma_mondrian", "ridge_features") + (
-    ("timestral_lora_209m",) if LORA_POINTER.exists() else ()
-)
 N_DAYS = 7
-WINDOW_H = 24 * 365
+WINDOW_H = 24 * 365  # same y_train window as the monitoring (score_live.WINDOW_H)
+N_SAMPLES = 100  # empirical CRPS ensemble size (same as backtest/run.py)
+Q_LEVELS = (
+    0.05,
+    0.5,
+    0.95,
+)  # quantiles committed in the published JSON (q05/median/q95)
 
 logger = logging.getLogger(__name__)
 
@@ -68,19 +56,37 @@ def _sanitize(obj):
     return obj
 
 
-def _fresh_enough(out: Path, today_paris: pd.Timestamp) -> bool:
-    """True if ``out`` already covers up to yesterday (Paris). The daily CI
-    passes --skip-if-fresh: a second run the same day must not pay the 7-day
-    replay twice (GitHub sometimes delivers both the morning and the evening
-    cron on the same day)."""
+def _published_dates() -> list[str]:
+    """Sorted dates with a published forecast JSON (index.json if present)."""
+    idx_path = FORECASTS / "index.json"
+    if idx_path.exists():
+        dates = json.loads(idx_path.read_text()).get("dates", [])
+    else:
+        dates = [p.stem for p in FORECASTS.glob("*.json") if p.name != "index.json"]
+    return sorted(d for d in dates if (FORECASTS / f"{d}.json").exists())
+
+
+def _expected_days(y: pd.Series) -> list[str]:
+    """The last N_DAYS published days that have at least one actual hour."""
+    candidates = []
+    for date_str in _published_dates():
+        y_test = y.reindex(day_test_index(date_str))
+        if y_test.notna().any():
+            candidates.append(date_str)
+        else:
+            logger.info("skip %s: no actuals available", date_str)
+    return candidates[-N_DAYS:]
+
+
+def _fresh_enough(out: Path, expected: list[str]) -> bool:
+    """True if ``out`` already covers every expected day (idempotent per day)."""
     if not out.exists():
         return False
     try:
-        last = json.loads(out.read_text())["days"][-1]["date"]
+        covered = {d["date"] for d in json.loads(out.read_text())["days"]}
     except Exception:
         return False
-    yesterday = (today_paris - pd.Timedelta(days=1)).date().isoformat()
-    return bool(last) and last >= yesterday
+    return set(expected) <= covered
 
 
 def main() -> int:
@@ -88,168 +94,87 @@ def main() -> int:
     parser.add_argument(
         "--skip-if-fresh",
         action="store_true",
-        help="exit 0 without recomputing when accuracy.json already covers up "
-        "to yesterday Paris (idempotent per day; the daily CI passes this)",
+        help="exit 0 without recomputing when accuracy.json already covers "
+        "every published day with actuals up to yesterday (idempotent per day; "
+        "the daily CI passes this)",
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    today = pd.Timestamp.now(tz="UTC").tz_convert("Europe/Paris").normalize()
-    if args.skip_if_fresh and _fresh_enough(OUT, today):
+    y = load_targets()[0]
+
+    expected = _expected_days(y)
+    if args.skip_if_fresh and _fresh_enough(OUT, expected):
         logger.info(
-            "accuracy.json already covers >= %s — nothing to do",
-            (today - pd.Timedelta(days=1)).date(),
+            "accuracy.json already covers %s — nothing to do", ", ".join(expected)
         )
         return 0
 
-    y, ref, wx_hist, _src = load_targets()
-    X, manifest = load_features()
-    params = load_best_params(ROOT / "results/tuning/best_params.yaml")
-    exo = exogenous_columns(manifest)
-
-    days = [today - pd.Timedelta(days=k) for k in range(1, N_DAYS + 1)][::-1]
-
-    # published forecasts: the judge must replay the version actually published
-    # each day (morning 12:00 freeze or the evening 17:00 re-run), read back
-    # from docs/data/forecasts/<D>.json — freeze hour and dropped features
-    fc_dir = ROOT / "docs/data/forecasts"
-
     out: dict = {"days": []}
-    for target_paris in days:
-        target = target_paris.tz_convert("UTC")
-        freeze_hour = FREEZE_HOUR_PARIS
-        drop: set[str] = set()
-        pub_path = fc_dir / f"{target_paris.date()}.json"
-        if pub_path.exists():
-            pub = json.loads(pub_path.read_text())
-            freeze_hour = pd.Timestamp(pub["as_of"]).tz_convert("Europe/Paris").hour
-            drop = set(pub.get("drop_features") or [])
-        elif freeze_hour == FREEZE_HOUR_PARIS:
-            # no published JSON for that day: default replay = 12:00 freeze,
-            # same rule as scripts/forecast.py at that freeze
-            drop = {"lag_rte_prevision_j1"}
-        as_of = freeze_as_of(target, freeze_hour)
-        if as_of >= y.index.max():
-            logger.info("skip %s: not enough actuals yet", target.date())
-            continue
-        test = pd.date_range(target, periods=24, freq="h", tz="UTC")
-        block = block_for(as_of, test)  # contiguous as_of+1h .. target+23h
-        y_train = y.loc[:as_of].iloc[-WINDOW_H:]
-        columns = [c for c in X.columns if c not in drop]
-        X_train = apply_as_of(X, manifest, as_of).loc[y_train.index, columns]
-
-        # weather for the target day: archive if covered (as-of run, like a
-        # real D-1 forecast that day), else live API as fallback
-        wx_all = wx_hist
-        if wx_hist.index.max() < test[-1]:
-            try:
-                wx_live = fetch_openmeteo_live_national(
-                    (test[0] - pd.Timedelta(hours=72)).to_pydatetime(),
-                    test[-1].to_pydatetime(),
-                )
-                wx_all = (
-                    pd.concat([wx_hist, wx_live]).groupby(level=0).last().sort_index()
-                )
-            except Exception as exc:
-                logger.warning(
-                    "live weather failed for %s (%s) — archive only", target.date(), exc
-                )
-        X_future = build_future_features(
-            as_of=as_of,
-            block=block,
-            y=y,
-            wx=wx_all,
-            prevision_j1=ref,
-            columns=columns,
-        )
-
+    for date_str in expected:
+        j = json.loads((FORECASTS / f"{date_str}.json").read_text())
+        test = day_test_index(date_str)
         y_test = y.reindex(test)
         has_actual = y_test.notna()
         if not has_actual.any():
-            # actuals not published yet (e.g. first hours of a freshly cached
-            # month on the real-time feed) — never score a day with no actual
-            logger.warning("skip %s: no actuals available", target.date())
+            logger.warning("skip %s: no actuals available", date_str)
             continue
         partial = not bool(has_actual.all())
         if partial:
             logger.warning(
                 "%s: actuals missing for %d/24 h — scoring on the %d available hours",
-                target.date(),
+                date_str,
                 int((~has_actual).sum()),
                 int(has_actual.sum()),
             )
+        as_of = pd.Timestamp(j["as_of"])
+        # same y_train window as the monitoring -> MASE coincides with daily.json
+        y_train = y.loc[:as_of].dropna().iloc[-WINDOW_H:]
+        # old JSONs predate the freeze_hour field: derive it from as_of then
+        freeze_hour = int(j.get("freeze_hour") or as_of.tz_convert("Europe/Paris").hour)
+        drop = list(j.get("drop_features") or [])
+        rte_d1 = j.get("rte_d1") or [None] * len(test)
         day: dict = {
-            "date": str(target_paris.date()),
+            "date": date_str,
             "freeze_hour": freeze_hour,
-            "drop_features": sorted(drop),
+            "drop_features": drop,
             "n_actual_hours": int(has_actual.sum()),
             "partial": partial,
             "actual": [float(v) for v in y_test],
-            "rte_d1": [None if pd.isna(v) else float(v) for v in ref.reindex(test)],
+            "rte_d1": rte_d1,
             "models": {},
             "mase": {},
             "crps": {},
         }
-        for name in MODELS:
-            p = dict(params.get(name, {}))
-            if name == "timestral_lora_209m":
-                p.update(adapter_pointer_kwargs(LORA_POINTER))
-            m = (
-                build_variant(name, params)
-                if name in VARIANT_MODELS
-                else build_model(name, p)
-            )
-            if name in TSFM_MODELS:
-                m.fit(y_train, X_train[exo])
-                pred = m.predict(block, X_future[exo]).reindex(test)
-                q = m.predict_quantiles(
-                    block, X_future[exo], DEFAULT_QUANTILES
-                ).reindex(test)
-            else:
-                m.fit(y_train, X_train)
-                # recursive lags: same production freeze (12:00 Paris) as
-                # scripts/forecast.py — one-shot predict would NaN all lags on
-                # the second half of the target day
-                pred_full, q_full = recursive_predict(
-                    m,
-                    y=y,
-                    wx=wx_all,
-                    prevision_j1=ref,
-                    as_of=as_of,
-                    block=block,
-                    columns=columns,
-                    quantiles=DEFAULT_QUANTILES,
-                )
-                pred = pred_full.reindex(test)
-                q = q_full.reindex(test) if q_full is not None else None
+        for name, m in (j.get("models") or {}).items():
+            pred = pd.Series(m["median"], index=test)
             day["models"][name] = {"median": [float(v) for v in pred]}
-            if q is not None:
-                day["models"][name]["q05"] = [float(v) for v in q["q0.05"]]
-                day["models"][name]["q95"] = [float(v) for v in q["q0.95"]]
-                samples = sample_quantiles(
-                    q.loc[has_actual], DEFAULT_QUANTILES, N_SAMPLES, seed=0
+            if m.get("q05") is not None and m.get("q95") is not None:
+                day["models"][name]["q05"] = [float(v) for v in m["q05"]]
+                day["models"][name]["q95"] = [float(v) for v in m["q95"]]
+                # CRPS approximated from the committed quantiles (inverse-CDF
+                # sampling clamped at q05/q95, instead of the full 19-level frame)
+                qdf = pd.DataFrame(
+                    {"q0.05": m["q05"], "q0.5": m["median"], "q0.95": m["q95"]},
+                    index=test,
                 )
-                day["crps"][name] = float(crps(y_test[has_actual], samples))
+                samples = sample_quantiles(qdf, Q_LEVELS, N_SAMPLES, seed=0)
+                day["crps"][name] = float(crps(y_test, samples))
             day["mase"][name] = float(
-                mase(
-                    y_test[has_actual], pred[has_actual], y_train=y_train, sp=DEFAULT_SP
-                )
+                mase(y_test, pred, y_train=y_train, sp=DEFAULT_SP)
             )
             logger.info(
                 "%s %s MASE %.3f CRPS %.0f",
-                target.date(),
+                date_str,
                 name,
                 day["mase"][name],
                 day["crps"].get(name, float("nan")),
             )
-        rte_pred = ref.reindex(test)
-        if (rte_pred.notna() & has_actual).any():
+        if any(v is not None for v in rte_d1):
+            rte_pred = pd.Series(
+                [np.nan if v is None else float(v) for v in rte_d1], index=test
+            )
             day["mase"]["rte_prevision_j1"] = float(
-                mase(
-                    y_test[has_actual],
-                    rte_pred[has_actual],
-                    y_train=y_train,
-                    sp=DEFAULT_SP,
-                )
+                mase(y_test, rte_pred, y_train=y_train, sp=DEFAULT_SP)
             )
         out["days"].append(day)
 
