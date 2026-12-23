@@ -35,7 +35,7 @@ class TuningConfig:
     holdout_experiment: str = "hexaload-holdout"
     # backtest geometry shared with run_backtest.py defaults
     start: str = "2023-01-01"
-    end: str = "2026-11-24"
+    end: str = "2026-12-22"  # extended past 2026-11-24 to capture the Dec 16-17 fold
     horizon: int = 24
     window_length: int = 24 * 365
     step_length: int = 24 * 30

@@ -120,8 +120,31 @@ def national_weather_frame(
     }
     sub = clean.copy()
     sub["time"] = pd.to_datetime(sub["time"], utc=True)
+    # Map each unique coordinate to its weight. Open-Meteo snaps response
+    # coordinates to the model's native grid, so off-grid coordinates are
+    # mapped to the NEAREST weighted point — with a warning — instead of the
+    # old silent weight-0 default, which once NaN-ed a whole month of features.
+    wkeys = list(wmap)
+    coord_weight: dict[tuple[float, float], float] = {}
+    n_offgrid = 0
+    for la, lo in (
+        sub[["latitude", "longitude"]].drop_duplicates().itertuples(index=False)
+    ):
+        key = (round(la, 4), round(lo, 4))
+        if key in wmap:
+            coord_weight[key] = wmap[key]
+        else:
+            n_offgrid += 1
+            nearest = min(wkeys, key=lambda k: (k[0] - la) ** 2 + (k[1] - lo) ** 2)
+            coord_weight[key] = wmap[nearest]
+    if n_offgrid:
+        logger.warning(
+            "%d off-grid weather coordinate(s) mapped to the nearest weighted"
+            " point (Open-Meteo native-grid snapping)",
+            n_offgrid,
+        )
     sub["w"] = [
-        wmap.get((round(la, 4), round(lo, 4)), 0.0)
+        coord_weight[(round(la, 4), round(lo, 4))]
         for la, lo in zip(sub["latitude"], sub["longitude"], strict=False)
     ]
     out = pd.DataFrame(
