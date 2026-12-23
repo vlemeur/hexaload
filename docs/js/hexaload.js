@@ -40,6 +40,8 @@ function hexaInputs(name) {
   if (name === "rte_prevision_j1") return "RTE's own D-1 forecast (the reference)";
   if (name === "timestral_209m" || name === "timestral_lora_209m" || name === "chronos_bolt")
     return "exogenous only: calendar + archived weather forecasts — never RTE's forecast";
+  if (name === "rte_residual_hgb" || name === "rte_bias_corrected")
+    return "exogenous + load lags + RTE's D-1 forecast (published input)";
   if (name === "hgb_features" || name === "xgb_features" || name === "ridge_features"
       || name.startsWith("hgb_features_") || name === "ens_features")
     return "exogenous + load lags + RTE's D-1 forecast (published input)";
@@ -62,8 +64,10 @@ function hexaTable(rows, cols) {
 }
 
 /* Models hidden from the intro hold-out cards (they stay in the full tables
- * on the Methodology page). timestral_lora_209m: the published adapter scores
- * below the zero-shot model on the 2026 hold-out (MASE 0.311 vs 0.161). */
+ * on the Methodology page). timestral_lora_209m: the published adapter scored
+ * below the zero-shot model on the previous hold-out measurement (MASE 0.174
+ * vs 0.167, old fold geometry) — hidden until re-measured under the current
+ * Paris-day geometry. */
 const HOLDOUT_HIDDEN = new Set(["timestral_lora_209m"]);
 
 /* ---- Results on 2026 (hold-out table) ---- */
@@ -93,7 +97,8 @@ async function renderFullTables(el) {
     let html = "";
     if (d.backtest_tuned) {
       const t = d.backtest_tuned.slice().sort((a, b) => a.mase_mean - b.mase_mean);
-      html += "<h3>D-1 backtest, 36 folds (2023→2026), tuned — RTE prevision_j1 = reference</h3>"
+      const folds = t.length ? t[0].mase_count : "?";
+      html += `<h3>D-1 backtest, ${folds} folds, tuned — RTE prevision_j1 = reference</h3>`
         + hexaTable(t.map(r => ({ ...r, inputs: hexaInputs(r.model) })),
           [["model", "model", null], ["inputs", "inputs", null], ["mae_mean", "MAE", 0], ["rmse_mean", "RMSE", 0], ["mase_mean", "MASE", 3], ["crps_mean", "CRPS", 0]]);
     }
