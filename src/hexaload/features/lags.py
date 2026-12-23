@@ -9,7 +9,10 @@ future-perturbation test.
 - same-week smooth (±1 h around t-168) -> delay 167
 - rolling mean/min/max/std over 24 h / 7 d / 30 d, shifted by ``horizon``
   (window ends at t - horizon) -> delay = horizon
-- RTE's D-1 forecast prevision_j1(t), published ~24 h ahead -> delay 24
+- RTE's D-1 forecast prevision_j1(t): publication-driven availability
+  (published on D-1 at 17:00 Paris wall clock for Paris day D — see
+  availability.D1_PUB_HOUR_PARIS); the manifest keeps the conservative
+  delay 24 for assert_horizon_safe
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from .base import FeatureBlock, as_utc_hourly_index
 LOAD_LAGS_H = (24, 48, 168, 336)
 ROLL_WINDOWS_H = (24, 24 * 7, 24 * 30)
 ROLL_STATS = ("mean", "min", "max", "std")
-RTE_D1_DELAY_H = 24  # prevision_j1(t) is published ~24 h ahead
+RTE_D1_DELAY_H = 24  # conservative manifest declaration (assert_horizon_safe);
+# actual availability is publication-driven — see availability.D1_PUB_HOUR_PARIS
 
 
 def lags_block(

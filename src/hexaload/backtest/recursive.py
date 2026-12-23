@@ -10,17 +10,20 @@ lag features from the *extended* series: actuals up to ``as_of``, the model's
 own predictions beyond. Lags reading past the freeze are thus filled with
 earlier predictions instead of NaN. Leakage-safe: every prediction depends only
 on information available at ``as_of`` (the chain bottoms out on actuals).
-``prevision_j1`` is masked beyond ``as_of + horizon`` (its declared delay), so
-RTE's target-day forecast never leaks in when it was published after the
-freeze.
+``prevision_j1`` is masked by its publication time (D-1 17:00 Paris wall
+clock for the target Paris day — see features.D1_PUB_HOUR_PARIS), so RTE's
+target-day forecast never leaks in when it was published after the freeze.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from hexaload.features import D1_PUB_HOUR_PARIS, d1_published_mask
+from hexaload.features.calendar import TZ_PARIS
 from hexaload.features.table import build_feature_table
 
 if TYPE_CHECKING:
@@ -35,9 +38,14 @@ FREEZE_HOUR_PARIS = 12  # production freeze: J-1 12:00 Paris
 def freeze_as_of(
     target_utc: pd.Timestamp, hour: int = FREEZE_HOUR_PARIS
 ) -> pd.Timestamp:
-    """Data freeze for the forecast of ``target``: J-1 at ``hour``:00 Paris, UTC."""
-    j_paris = pd.Timestamp(target_utc).tz_convert("Europe/Paris")
-    freeze = (j_paris - pd.Timedelta(days=1)).normalize().replace(hour=hour)
+    """Data freeze for the forecast of ``target``: J-1 at ``hour``:00 Paris, UTC.
+
+    Wall-clock date arithmetic (DST-safe): an absolute 24 h subtraction
+    derails around the clock changes when the target starts at 00:00 Paris.
+    """
+    j_paris = pd.Timestamp(target_utc).tz_convert(TZ_PARIS)
+    day = j_paris.date() - dt.timedelta(days=1)
+    freeze = pd.Timestamp(f"{day} {hour:02d}:00", tz=TZ_PARIS)
     return freeze.tz_convert("UTC")
 
 
@@ -128,9 +136,12 @@ def recursive_predict(
         )
     ref = prevision_j1
     if ref is not None:
-        # prevision_j1(t) is published ~horizon ahead: known at as_of iff
-        # t - horizon <= as_of
-        ref = ref.where(ref.index <= as_of + pd.Timedelta(hours=horizon))
+        # publication-aware mask: prevision_j1 for Paris day D is published on
+        # D-1 at 17:00 Paris wall clock — never leak hours published after the
+        # freeze (an absolute as_of+horizon rule both leaks post-midnight Paris
+        # hours and hides evening hours that are actually published)
+        hour = D1_PUB_HOUR_PARIS["lag_rte_prevision_j1"]
+        ref = ref.where(d1_published_mask(ref.index, as_of, hour))
     cols = list(columns)
     med: dict[pd.Timestamp, float] = {}
     qcols = [f"q{q:g}" for q in quantiles] if quantiles else None
@@ -143,11 +154,12 @@ def recursive_predict(
             idx, as_of=None, wx=wx, y=y_ext, prevision_j1=ref, horizon=horizon
         )
         row = X_t.loc[[t], cols]
-        # At a production freeze (12:00 Paris J-1), RTE's prevision_j1 for the
-        # target day is published only later on J-1, so lag_rte_prevision_j1 is
-        # NaN on the second half of the target day — and it is by far the
-        # dominant feature for the GBMs. Proxy it with the 24 h load lag
-        # (persistence, i.e. roughly what RTE forecasts anyway).
+        # At a freeze before RTE's publication (D-1 17:00 Paris), prevision_j1
+        # for the target day is entirely unpublished -> lag_rte_prevision_j1 is
+        # NaN on the whole target day — and it is by far the dominant feature
+        # for the GBMs. Proxy it with the 24 h load lag (persistence, i.e.
+        # roughly what RTE forecasts anyway). At/after publication the column
+        # is complete and this is a no-op (bar data holes).
         if "lag_rte_prevision_j1" in row.columns and "lag_load_24h" in row.columns:
             row = row.copy()
             row["lag_rte_prevision_j1"] = row["lag_rte_prevision_j1"].fillna(

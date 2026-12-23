@@ -33,7 +33,7 @@ from hexaload.backtest.recursive import (
     freeze_as_of,
     recursive_predict,
 )
-from hexaload.features import apply_as_of
+from hexaload.features import D1_PUB_HOUR_PARIS, apply_as_of, d1_published_mask
 from hexaload.models import DEFAULT_QUANTILES
 from hexaload.models.tsfm_lora import ADAPTER_POINTER_PATH, adapter_pointer_kwargs
 from hexaload.monitoring.status import find_data_holes
@@ -126,13 +126,10 @@ def main() -> int:
     target = target_paris.tz_convert("UTC")
     date_label = str(target_paris.date())
     as_of = freeze_as_of(target, args.freeze_hour)
-    if args.drop_features is None:
-        # 12:00 freeze: RTE's prevision_j1 for J is published only later on J-1,
-        # so lag_rte_prevision_j1 is NaN (proxied) on the afternoon/evening peak
-        # of the target day — serve the variant trained without it
-        drop = {"lag_rte_prevision_j1"} if args.freeze_hour == FREEZE_HOUR else set()
-    else:
+    if args.drop_features is not None:
         drop = {s.strip() for s in args.drop_features.split(",") if s.strip()}
+    else:
+        drop: set[str] = set()  # decided publication-aware below, after clamping
     out_path = OUT_DIR / f"{date_label}.json"
     y, ref, wx_hist, _src = load_targets()
     if out_path.exists() and not args.force:
@@ -170,6 +167,21 @@ def main() -> int:
             gap_h,
             as_of,
         )
+    if args.drop_features is None:
+        # Publication-aware: serve WITHOUT the RTE column whenever the target
+        # day's prevision_j1 is not fully published at the (clamped) freeze —
+        # covers the 12:00 freeze and delayed crons alike (a NaN RTE column
+        # would send the GBMs down their untrained NaN direction).
+        target_block = pd.date_range(target, periods=24, freq="h", tz="UTC")
+        pub_hour = D1_PUB_HOUR_PARIS["lag_rte_prevision_j1"]
+        if not bool(d1_published_mask(target_block, as_of, pub_hour).all()):
+            drop.add("lag_rte_prevision_j1")
+            logger.info(
+                "prevision_j1 for %s not fully published at as_of %s — "
+                "serving without lag_rte_prevision_j1",
+                date_label,
+                as_of,
+            )
     # Refuse to serve on holed target data (frozen monthly cache files) —
     # fail loud instead of serving garbage. The trailing-window re-fetch in
     # fetch_data.py heals these holes before this step runs.

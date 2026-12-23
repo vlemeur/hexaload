@@ -226,3 +226,61 @@ def test_forecast_refuses_to_serve_on_holed_target_data(
     )
     with pytest.raises(SystemExit, match="holed target data"):
         forecast.main()
+
+
+def test_serve_config_backtest_emulates_morning_serve(tmp_path, synthetic_processed):
+    """P1a: --serve-config evaluates the served config (freeze 12:00 Paris,
+    lag_rte_prevision_j1 dropped, recursive predict) on walk-forward folds."""
+    from hexaload.backtest.run import BacktestConfig, run
+    from hexaload.tuning.spaces import (
+        FEATURE_MODELS,
+        TSFM_MODELS,
+        UNIVARIATE_MODELS,
+        VARIANT_MODELS,
+    )
+
+    keep = {"ridge_features"}
+    skip = ",".join(
+        m
+        for m in (*FEATURE_MODELS, *VARIANT_MODELS, *UNIVARIATE_MODELS, *TSFM_MODELS)
+        if m not in keep
+    )
+    cfg = BacktestConfig(
+        start="2026-10-01",
+        end="2026-11-01",
+        horizon=24,
+        window_length=24 * 20,
+        step_length=24 * 5,
+        skip=skip,
+        out=str(tmp_path / "serve.parquet"),
+        serve_config=True,
+    )
+    table = run(cfg)
+    models = set(table["model"])
+    # only what is served: the kept feature model. At the 12:00 Paris freeze
+    # RTE has NOT published the target day's prevision_j1 yet (publication
+    # model: D-1 17:00 Paris wall clock) -> no RTE reference score here.
+    assert models == {"ridge_features"}
+    assert (tmp_path / "serve.folds.parquet").exists()
+    folds = pd.read_parquet(tmp_path / "serve.folds.parquet")
+    assert (folds["model"] == "ridge_features").any()
+
+    # at the 17:00 Paris freeze the day's prevision_j1 IS published -> the
+    # RTE reference is scored (on the hours published at the freeze)
+    cfg17 = BacktestConfig(
+        start="2026-10-01",
+        end="2026-11-01",
+        horizon=24,
+        window_length=24 * 20,
+        step_length=24 * 5,
+        skip=skip,
+        out=str(tmp_path / "serve17.parquet"),
+        serve_config=True,
+        serve_freeze_hour=17,
+    )
+    table17 = run(cfg17)
+    assert {"rte_prevision_j1", "ridge_features"} <= set(table17["model"])
+    folds17 = pd.read_parquet(tmp_path / "serve17.folds.parquet")
+    rte17 = folds17[folds17["model"] == "rte_prevision_j1"]
+    assert (rte17["n_scored"] > 0).all()
+    assert (rte17["n_scored"] <= rte17["n_hours"]).all()

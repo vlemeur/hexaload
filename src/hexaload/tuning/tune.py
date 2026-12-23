@@ -66,10 +66,10 @@ def select_folds(
     splits: list[Split], cfg: TuningConfig
 ) -> tuple[list[Split], list[Split]]:
     """(tuning folds, hold-out folds). Tuning folds are spread evenly over the
-    pre-holdout period; hold-out = folds whose test block starts >= holdout_start."""
-    cut = pd.Timestamp(cfg.holdout_start, tz="UTC")
-    pre = [s for s in splits if s.test_start < cut]
-    holdout = [s for s in splits if s.test_start >= cut]
+    pre-holdout period; hold-out = folds whose test Paris day >= holdout_start."""
+    cut = str(cfg.holdout_start)[:10]  # ISO day; labels are ISO Paris days
+    pre = [s for s in splits if s.label < cut]
+    holdout = [s for s in splits if s.label >= cut]
     if not pre:
         raise ValueError(f"no fold before holdout_start={cfg.holdout_start}")
     if cfg.tune_folds >= len(pre):
@@ -82,11 +82,11 @@ def select_folds(
     logger.info(
         "folds: %d tuning %s -> %s | %d hold-out %s -> %s",
         len(tune),
-        tune[0].test_start.date(),
-        tune[-1].test_start.date(),
+        tune[0].label,
+        tune[-1].label,
         len(holdout),
-        holdout[0].test_start.date() if holdout else "-",
-        holdout[-1].test_start.date() if holdout else "-",
+        holdout[0].label if holdout else "-",
+        holdout[-1].label if holdout else "-",
     )
     return tune, holdout
 
