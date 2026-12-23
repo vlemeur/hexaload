@@ -6,7 +6,14 @@ masks each column accordingly, so a walk-forward fold can never see the
 future through the feature table.
 """
 
-from .availability import Manifest, apply_as_of, assert_horizon_safe, stack_blocks
+from .availability import (
+    D1_PUB_HOUR_PARIS,
+    Manifest,
+    apply_as_of,
+    assert_horizon_safe,
+    d1_published_mask,
+    stack_blocks,
+)
 from .base import FeatureBlock, as_utc_hourly_index
 from .calendar import CAL_COLUMNS, calendar_block
 from .cyclic import CYC_COLUMNS, cyclic_block
@@ -24,6 +31,7 @@ __all__ = [
     "CAL_COLUMNS",
     "CDD_BASE_C",
     "CYC_COLUMNS",
+    "D1_PUB_HOUR_PARIS",
     "DEFAULT_BLOCKS",
     "DEFAULT_HORIZON",
     "HDD_BASE_C",
@@ -35,6 +43,7 @@ __all__ = [
     "build_feature_table",
     "calendar_block",
     "cyclic_block",
+    "d1_published_mask",
     "lags_block",
     "load_grid_weights",
     "national_weather_frame",

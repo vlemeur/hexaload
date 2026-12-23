@@ -75,6 +75,47 @@ def test_mini_backtest_baselines_only(tmp_path, synthetic_processed):
     assert mase["rte_prevision_j1"] < mase["naive"]
 
 
+def test_fold_records_persisted_with_bias(tmp_path, synthetic_processed):
+    """P1d: raw per-fold records (with bias) are written next to the summary."""
+    cfg = BacktestConfig(
+        start="2026-10-01",
+        end="2026-11-01",
+        horizon=24,
+        window_length=24 * 20,
+        step_length=24 * 5,
+        skip=ALL_MODELS,
+        out=str(tmp_path / "bt.parquet"),
+    )
+    run(cfg)
+    folds = pd.read_parquet(tmp_path / "bt.folds.parquet")
+    assert {"fold", "model", "mae", "rmse", "mase", "bias"} <= set(folds.columns)
+    assert folds["model"].nunique() == 4
+    assert folds["bias"].notna().all()
+    # one row per fold x model
+    assert len(folds) == folds.groupby(["fold", "model"]).ngroups
+
+
+def test_save_predictions_long_format(tmp_path, synthetic_processed):
+    """P1d: --save-predictions persists per-hour y_true/y_pred rows."""
+    cfg = BacktestConfig(
+        start="2026-10-01",
+        end="2026-11-01",
+        horizon=24,
+        window_length=24 * 20,
+        step_length=24 * 5,
+        skip=ALL_MODELS,
+        out=str(tmp_path / "bt.parquet"),
+        save_predictions=True,
+    )
+    run(cfg)
+    preds = pd.read_parquet(tmp_path / "bt.preds.parquet")
+    assert {"fold", "model", "ts", "y_true", "y_pred"} <= set(preds.columns)
+    assert len(preds) > 0
+    # Paris-day folds: at the origin (23:00 Paris J-1) RTE's prevision_j1 for
+    # the target day is already published (D-1 17:00 Paris) -> no NaN anywhere
+    assert preds["y_pred"].notna().all()
+
+
 def test_backtest_long_horizon_d1_references_scored_on_24h(
     tmp_path, synthetic_processed
 ):
@@ -98,3 +139,102 @@ def test_backtest_long_horizon_d1_references_scored_on_24h(
         "rte_prevision_j1",
     }
     assert table["mase_mean"].notna().all()
+
+
+def _score_inputs(n: int = 24):
+    """Index, y_eval and a long-enough y_train for the MASE scale (sp=24)."""
+    idx = pd.date_range("2026-01-20", periods=n, freq="h", tz="UTC")
+    y_eval = pd.Series(50_000.0 + np.arange(n), index=idx)
+    y_train = pd.Series(
+        50_000.0 + np.arange(24 * 30),
+        index=pd.date_range("2025-12-21", periods=24 * 30, freq="h", tz="UTC"),
+    )
+    return idx, y_eval, y_train
+
+
+def test_score_pred_full_block() -> None:
+    from hexaload.backtest.run import _score_pred
+
+    idx, y_eval, y_train = _score_inputs()
+    rec = _score_pred(
+        "m",
+        y_eval + 100.0,
+        None,
+        test_eval=idx,
+        y_eval=y_eval,
+        y_train=y_train,
+        fold="2026-01-20",
+    )
+    assert rec is not None
+    assert rec["n_scored"] == rec["n_hours"] == 24
+    assert rec["mae"] == pytest.approx(100.0)
+    assert "crps" not in rec
+
+
+def test_score_pred_partial_nan_is_explicit(caplog) -> None:
+    """NaN predictions must not be dropped silently: warn + record n_scored."""
+    import logging
+
+    from hexaload.backtest.run import _score_pred
+
+    idx, y_eval, y_train = _score_inputs()
+    pred = y_eval + 100.0
+    pred.iloc[:5] = np.nan
+    with caplog.at_level(logging.WARNING, logger="hexaload.backtest"):
+        rec = _score_pred(
+            "m",
+            pred,
+            None,
+            test_eval=idx,
+            y_eval=y_eval,
+            y_train=y_train,
+            fold="2026-01-20",
+        )
+    assert rec is not None
+    assert rec["n_scored"] == 19 and rec["n_hours"] == 24
+    assert rec["mae"] == pytest.approx(100.0)
+    assert "scored on 19/24 hours" in caplog.text
+
+
+def test_score_pred_all_nan_skips(caplog) -> None:
+    import logging
+
+    from hexaload.backtest.run import _score_pred
+
+    idx, y_eval, y_train = _score_inputs()
+    pred = pd.Series(np.nan, index=idx)
+    with caplog.at_level(logging.WARNING, logger="hexaload.backtest"):
+        rec = _score_pred(
+            "m",
+            pred,
+            None,
+            test_eval=idx,
+            y_eval=y_eval,
+            y_train=y_train,
+            fold="2026-01-20",
+        )
+    assert rec is None
+    assert "no prediction" in caplog.text
+
+
+def test_score_pred_nan_quantiles_drop_crps_only(caplog) -> None:
+    import logging
+
+    from hexaload.backtest.run import _score_pred
+
+    idx, y_eval, y_train = _score_inputs()
+    q = pd.DataFrame({"q0.05": y_eval - 500.0, "q0.95": y_eval + 500.0}, index=idx)
+    q.iloc[0, 0] = np.nan
+    with caplog.at_level(logging.WARNING, logger="hexaload.backtest"):
+        rec = _score_pred(
+            "m",
+            y_eval,
+            q,
+            test_eval=idx,
+            y_eval=y_eval,
+            y_train=y_train,
+            fold="2026-01-20",
+        )
+    assert rec is not None
+    assert "crps" not in rec
+    assert "NaN quantiles" in caplog.text

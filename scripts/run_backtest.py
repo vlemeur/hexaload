@@ -68,6 +68,26 @@ def main() -> int:
     )
     parser.add_argument("--out", default="results/backtest.parquet")
     parser.add_argument(
+        "--save-predictions",
+        action="store_true",
+        help="also persist per-hour predictions (<out stem>.preds.parquet); "
+        "per-fold records are always saved (<out stem>.folds.parquet)",
+    )
+    parser.add_argument(
+        "--serve-config",
+        action="store_true",
+        help="P1a: emulate the morning serve — freeze J-1 at --serve-freeze-hour "
+        "Paris, drop lag_rte_prevision_j1 at the 12:00 freeze, recursive predict "
+        "over the block from as_of+1h; only served models are evaluated",
+    )
+    parser.add_argument(
+        "--serve-freeze-hour",
+        type=int,
+        default=12,
+        help="freeze hour (Paris) for --serve-config (default 12; 17 keeps "
+        "lag_rte_prevision_j1, mirroring the evening re-run)",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="keep third-party/data logs (default: quiet, bar stays readable)",
@@ -98,6 +118,9 @@ def main() -> int:
         params=args.params,
         drop_features=args.drop_features,
         out=args.out,
+        save_predictions=args.save_predictions,
+        serve_config=args.serve_config,
+        serve_freeze_hour=args.serve_freeze_hour,
     )
     table = run(cfg)
     print(table.to_string(index=False))

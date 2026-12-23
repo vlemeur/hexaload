@@ -18,8 +18,10 @@ from hexaload.models import (
     MLPFeatures,
     MondrianConformal,
     PatchTSTFeatures,
+    ResidualTarget,
     RidgeFeatures,
     RNNFeatures,
+    RteBiasCorrected,
     SktimeAutoETS,
     SktimeTheta,
     TCNFeatures,
@@ -33,6 +35,7 @@ TUNABLE = (
     "ridge_features",
     "hgb_features",
     "xgb_features",
+    "rte_residual_hgb",
     "mlp_features",
     "rnn_features",
     "tcn_features",
@@ -47,6 +50,7 @@ FEATURE_MODELS = (
     "ridge_features",
     "hgb_features",
     "xgb_features",
+    "rte_residual_hgb",
     "mlp_features",
     "rnn_features",
     "tcn_features",
@@ -58,6 +62,7 @@ TSFM_MODELS = ("timestral_209m", "timestral_lora_209m", "chronos_bolt")
 # They need the feature table; --drop-features applies to them too (norte run).
 VARIANT_MODELS = (
     "ens_features",  # online convex ensemble hgb + xgb + ridge
+    "rte_bias_corrected",  # RTE D-1 + train-only hour-bias/regime correction
     "hgb_features_ewma",  # EWMA bias correction on hgb
     "hgb_features_mondrian",  # per-local-hour conformal intervals on hgb
     "hgb_features_ewma_mondrian",  # both: Mondrian conformal around EWMA-corrected hgb
@@ -70,6 +75,16 @@ def build_variant(model: str, model_params: dict[str, dict] | None = None) -> An
     if model == "ens_features":
         members = ("hgb_features", "xgb_features", "ridge_features")
         return EnsembleFeatures([build_model(m, params.get(m)) for m in members])
+    if model == "rte_bias_corrected":
+        # standalone on the RTE column: only the wrapper hyperparameters.
+        # Not in TUNABLE (tune.py builds via build_model only): constructor
+        # defaults unless params are set by hand in best_params.yaml.
+        bp = dict(params.get("rte_bias_corrected") or {})
+        w = {k: bp.pop(k) for k in WRAPPER_KEYS if k in bp}
+        return RteBiasCorrected(
+            val_hours=int(w.get("wrap_val_hours", 24 * 14)),
+            alpha=float(w.get("ewma_alpha", 0.1)),
+        )
 
     def _mk(base: str, suffix: str):
         bp = dict(params.get(base) or {})
@@ -135,6 +150,11 @@ def build_model(model: str, params: dict[str, Any] | None = None) -> Any:
         return RidgeFeatures(**p)
     if model == "hgb_features":
         return HGBFeatures(**p)
+    if model == "rte_residual_hgb":
+        # HGB on RTE's forecast residual; rte_col selects the RTE D-1 column
+        p = dict(p)
+        rte_col = p.pop("rte_col", "lag_rte_prevision_j1")
+        return ResidualTarget(build_model("hgb_features", p), rte_col=rte_col)
     if model == "xgb_features":
         return XGBFeatures(**p)
     if model == "mlp_features":
@@ -193,6 +213,10 @@ def suggest_params(model: str, trial: Any) -> dict[str, Any]:
             "max_iter": trial.suggest_int("max_iter", 150, 600),
             **_wrapper_space(trial),
         }
+    if model == "rte_residual_hgb":
+        # same search space as the inner HGB (the residual target wrapper
+        # adds no hyperparameter of its own in v1)
+        return suggest_params("hgb_features", trial)
     if model == "xgb_features":
         return {
             "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.15, log=True),

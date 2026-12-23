@@ -12,6 +12,7 @@ from .linear import RidgeFeatures
 from .mlp import MLPFeatures
 from .nhits import NHITS
 from .patchtst import PatchTSTFeatures
+from .residual import ResidualTarget, RteBiasCorrected
 from .seq import RNNFeatures, TCNFeatures
 from .stats import SktimeAutoETS, SktimeTheta
 from .torch_base import TorchForecaster
@@ -30,6 +31,8 @@ __all__ = [
     "NHITS",
     "PatchTSTFeatures",
     "RNNFeatures",
+    "ResidualTarget",
+    "RteBiasCorrected",
     "RidgeFeatures",
     "SktimeAutoETS",
     "SktimeTheta",

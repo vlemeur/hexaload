@@ -28,7 +28,7 @@ def fold_features(X: pd.DataFrame, manifest: dict, split: Split) -> pd.DataFrame
     n_nan_exo = int(X_test[exo].isna().sum().sum())
     if n_nan_exo:
         raise AssertionError(
-            f"fold {split.test_start.date()}: {n_nan_exo} NaN in exogenous "
+            f"fold {split.label}: {n_nan_exo} NaN in exogenous "
             "features inside the test block — they must cover the horizon"
         )
     load_cols = [c for c in X_test.columns if c not in exo]
@@ -38,7 +38,7 @@ def fold_features(X: pd.DataFrame, manifest: dict, split: Split) -> pd.DataFrame
         # stitch boundary; the model imputes them — not worth a WARNING per fold
         logger.debug(
             "fold %s: %d NaN in load features (target gaps) — imputed by the model",
-            split.test_start.date(),
+            split.label,
             n_nan_load,
         )
     return X_fold
