@@ -29,12 +29,14 @@ from hexaload.backtest.recursive import (
     FREEZE_HOUR_PARIS,
     block_for,
     build_future_features,
+    effective_as_of,
     freeze_as_of,
     recursive_predict,
 )
 from hexaload.features import apply_as_of
 from hexaload.models import DEFAULT_QUANTILES
 from hexaload.models.tsfm_lora import ADAPTER_POINTER_PATH, adapter_pointer_kwargs
+from hexaload.monitoring.status import find_data_holes
 from hexaload.progress import setup_logging
 from hexaload.tuning.params import load_best_params
 from hexaload.tuning.spaces import (
@@ -154,6 +156,29 @@ def main() -> int:
             logger.info("filled rte_d1 for %s (RTE published)", date_label)
         return 0
 
+    # Clamp the freeze to data availability: a cron delivered early (GitHub
+    # delays scheduled runs by hours) can start before the nominal freeze
+    # hour, leaving the context and the prediction block disjoint —
+    # phase-shifted TSFM predictions, NaN recursive lags on the target day.
+    as_of_nominal = as_of
+    as_of, gap_h = effective_as_of(as_of, y)
+    if gap_h > 0:
+        logger.warning(
+            "actuals end before the nominal freeze %s (gap %.1f h) — as_of "
+            "clamped to %s",
+            as_of_nominal,
+            gap_h,
+            as_of,
+        )
+    # Refuse to serve on holed target data (frozen monthly cache files) —
+    # fail loud instead of serving garbage. The trailing-window re-fetch in
+    # fetch_data.py heals these holes before this step runs.
+    holes = find_data_holes(y, since=as_of - pd.Timedelta(days=45))
+    if holes:
+        raise SystemExit(
+            f"refusing to serve on holed target data: {holes[:3]} — heal the "
+            "cache first (just update re-fetches the trailing window)"
+        )
     logger.info(
         "forecast for %s | freeze (as_of) %s UTC | models %s",
         date_label,
@@ -170,6 +195,22 @@ def main() -> int:
     y_train = y_train_all.iloc[-WINDOW_H:]
     columns = [c for c in X.columns if c not in drop]
     X_train = apply_as_of(X, manifest, as_of).loc[y_train.index, columns]
+    # Refuse to serve on a poisoned recent feature table (e.g. the Open-Meteo
+    # coordinate-snapping bug NaN-ed whole months of weather features while
+    # the future block stayed clean — a silent train/serve skew). The first
+    # 72 h of the table are excluded: lag/day-aggregate features are
+    # legitimately NaN there (warmup), and in production the table head is
+    # years before as_of anyway.
+    head_cut = X_train.index[0] + pd.Timedelta(hours=72)
+    window_start = max(as_of - pd.Timedelta(days=30), head_cut)
+    recent_exo = X_train.loc[window_start:, exo]
+    n_nan_train = int(recent_exo.isna().sum().sum())
+    if n_nan_train:
+        raise SystemExit(
+            f"{n_nan_train} NaN exogenous cells in X_train over the last 30 "
+            "days — poisoned feature table; rebuild it (just update) before "
+            "serving"
+        )
 
     test_d1 = pd.date_range(target, periods=24, freq="h", tz="UTC")
     test_full = pd.date_range(target, periods=168, freq="h", tz="UTC")
@@ -232,6 +273,8 @@ def main() -> int:
     payload: dict = {
         "date": date_label,
         "as_of": str(as_of),
+        "as_of_nominal": str(as_of_nominal),
+        "context_gap_h": gap_h,
         "freeze_hour": args.freeze_hour,
         "drop_features": sorted(drop),
         "horizon_h": 24,

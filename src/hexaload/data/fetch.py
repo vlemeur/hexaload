@@ -245,6 +245,27 @@ def month_key_is_current(key: str, now: datetime | None = None) -> bool:
     return key == now.strftime("%Y-%m")
 
 
+def month_key_is_hot(
+    key: str, now: datetime | None = None, trailing_days: int = 0
+) -> bool:
+    """A month must be re-fetched when it is the current UTC month OR when it
+    overlaps the trailing window [now - trailing_days, now].
+
+    Monthly cache files freeze at their last save: a hole opened mid-month
+    (missed fetch, failed cache save, feed retention) would otherwise persist
+    forever — this is what left 2026-11-27..30 missing on the CI runner.
+    Keep ``trailing_days`` <= 45: the TR feed keeps only ~85 days and the
+    oldest month touched starts at most ``trailing_days + 31`` days ago.
+    """
+    now = now or datetime.now(UTC)
+    if month_key_is_current(key, now):
+        return True
+    if trailing_days <= 0:
+        return False
+    month_start = datetime(int(key[:4]), int(key[5:7]), 1, tzinfo=UTC)
+    return _next_month(month_start) > now - timedelta(days=trailing_days)
+
+
 def iter_month_ranges(
     start: datetime, end: datetime
 ) -> list[tuple[datetime, datetime]]:
@@ -290,6 +311,8 @@ def fetch_dataset(
     *,
     client: HttpClient | None = None,
     refresh: bool = False,
+    trailing_days: int = 0,
+    now: datetime | None = None,
     progress: bool = False,
 ) -> list[Path]:
     """Fetch [start, end) month by month into ``cache_dir/<dataset>/``.
@@ -316,7 +339,7 @@ def fetch_dataset(
         path = cache / f"{key}.parquet"
         if (
             not refresh
-            and not month_key_is_current(key)
+            and not month_key_is_hot(key, now=now, trailing_days=trailing_days)
             and manifest.get("ranges", {}).get(key)
             and path.exists()
         ):
@@ -434,6 +457,8 @@ def fetch_openmeteo_dataset(
     points_per_request: int = POINTS_PER_REQUEST,
     client: HttpClient | None = None,
     refresh: bool = False,
+    trailing_days: int = 0,
+    now: datetime | None = None,
     progress: bool = False,
 ) -> list[Path]:
     """Fetch the France grid of archived forecasts into the cache, month by month.
@@ -461,7 +486,7 @@ def fetch_openmeteo_dataset(
         path = cache / f"{key}.parquet"
         if (
             not refresh
-            and not month_key_is_current(key)
+            and not month_key_is_hot(key, now=now, trailing_days=trailing_days)
             and manifest.get("ranges", {}).get(key)
             and path.exists()
         ):
@@ -507,6 +532,7 @@ def fetch_eco2mix(
     cache_dir: Path | str,
     *,
     refresh: bool = False,
+    trailing_days: int = 0,
     progress: bool = False,
 ) -> list[Path]:
     """Fetch the national eco2mix series over [start, end), crossing the
@@ -522,6 +548,7 @@ def fetch_eco2mix(
             min(end, CONS_DEF_END),
             cache_dir,
             refresh=refresh,
+            trailing_days=trailing_days,
             progress=progress,
         )
     if end > TR_START:
@@ -531,6 +558,7 @@ def fetch_eco2mix(
             end,
             cache_dir,
             refresh=refresh,
+            trailing_days=trailing_days,
             progress=progress,
         )
     return files

@@ -53,6 +53,7 @@ class TSFMForecaster(BaseForecaster):
         self._device = resolve_device(device)
         self._pipe: Any = None
         self._ctx: np.ndarray | None = None  # (T,) float32
+        self._ctx_end: pd.Timestamp | None = None
         self._X_ctx: np.ndarray | None = None  # (T, C) float32 exogenous
         self._cache_test: tuple | None = None
         self._cache_q: np.ndarray | None = None  # (H, Q)
@@ -88,6 +89,19 @@ class TSFMForecaster(BaseForecaster):
             self._load()
         y = y_train.interpolate(method="time").bfill().ffill()
         ctx = y.iloc[-self._context_hours :]
+        # Fail loud on a holed context: iloc on a series with missing rows
+        # silently compresses the time axis (a 96 h hole becomes 96 fake
+        # hours). Tolerate <= 6 missing hours (DST fall-back ~2 h + the
+        # 2026-09-01 cons-def->TR feed switch ~3 h); raise beyond.
+        expected = pd.date_range(ctx.index[0], ctx.index[-1], freq="h")
+        n_missing = len(expected.difference(ctx.index))
+        if n_missing > 6:
+            raise ValueError(
+                f"TSFM context has {n_missing} missing hours "
+                f"({ctx.index[0]} -> {ctx.index[-1]}) — heal the data cache "
+                "first (trailing-window re-fetch)"
+            )
+        self._ctx_end = ctx.index[-1]
         self._ctx = ctx.to_numpy(dtype=np.float32)
         if X_train is not None:
             self._X_ctx = (
@@ -103,6 +117,20 @@ class TSFMForecaster(BaseForecaster):
         if self._pipe is None or self._ctx is None:
             raise RuntimeError("call fit() before predict()")
         test = pd.DatetimeIndex(test)
+        if len(test) and self._ctx_end is not None:
+            # The model generates len(test) steps from the context end and we
+            # label them with `test`: a disjoint block would phase-shift every
+            # prediction by the gap. Tolerate 2-3 h boundary gaps (DST
+            # fall-back / feed-switch holes landing exactly on a fold
+            # boundary); raise on overlap (leakage) or larger gaps (unclamped
+            # as_of — callers must use recursive.effective_as_of first).
+            gap_h = (test[0] - self._ctx_end) / pd.Timedelta(hours=1)
+            if gap_h <= 0 or gap_h > 3:
+                raise ValueError(
+                    f"predict block starts at {test[0]} but the context ends at "
+                    f"{self._ctx_end} (gap {gap_h:.1f} h) — clamp as_of to data "
+                    "availability first (effective_as_of)"
+                )
         h = len(test)
         if self._cache_test == tuple(test) and self._cache_q is not None:
             return self._cache_q, self._cache_pred.to_numpy()  # type: ignore[union-attr]

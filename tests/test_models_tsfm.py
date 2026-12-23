@@ -128,3 +128,41 @@ def test_contract(patched_tsfm) -> None:
         from hexaload.models.tsfm import TSFMForecaster
 
         TSFMForecaster("nope", "nope")._load()
+
+
+def test_predict_disjoint_block_raises(patched_tsfm) -> None:
+    """0e regression: a block disjoint from the context end would phase-shift
+    every prediction by the gap (early-cron serving bug)."""
+    y = make_y()
+    idx = pd.DatetimeIndex(y.index)
+    train_idx = pd.DatetimeIndex(idx[:-24])
+    m = TimestralTSFM(context_hours=24 * 14).fit(y.loc[train_idx])
+    ctx_end = idx[-25]
+    # 10 h gap (unclamped as_of): raises
+    late = pd.date_range(
+        ctx_end + pd.Timedelta(hours=10), periods=24, freq="h", tz="UTC"
+    )
+    with pytest.raises(ValueError, match="gap"):
+        m.predict(late)
+    # 3 h boundary gap (DST-style): tolerated
+    near = pd.date_range(
+        ctx_end + pd.Timedelta(hours=3), periods=24, freq="h", tz="UTC"
+    )
+    assert len(m.predict(near)) == 24
+    # overlapping block (leakage): raises
+    overlap = pd.date_range(
+        ctx_end - pd.Timedelta(hours=5), periods=24, freq="h", tz="UTC"
+    )
+    with pytest.raises(ValueError, match="gap"):
+        m.predict(overlap)
+
+
+def test_fit_holed_context_raises(patched_tsfm) -> None:
+    """0e regression: iloc on a series with missing rows silently compresses
+    the time axis — a 96 h hole must fail loud, not become 96 fake hours."""
+    y = make_y()
+    idx = pd.DatetimeIndex(y.index)
+    hole = pd.date_range(idx[-24 * 10], periods=96, freq="h", tz="UTC")
+    y_holed = y.drop(index=hole)
+    with pytest.raises(ValueError, match="missing hours"):
+        TimestralTSFM(context_hours=24 * 14).fit(y_holed.iloc[:-24])
