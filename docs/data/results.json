@@ -396,57 +396,66 @@
  "holdout": [
   {
    "model": "chronos_bolt",
-   "mase_mean": 0.3355939034167751,
-   "mase_std": 0.17384427779320652,
-   "mase_count": 11,
-   "crps_mean": 625.9149795071023,
-   "crps_std": 241.112749937336,
-   "crps_count": 11
+   "mase_mean": 0.3339132907586942,
+   "mase_std": 0.16585622409733344,
+   "mase_count": 12,
+   "crps_mean": 625.9880298350572,
+   "crps_std": 229.8921261298829,
+   "crps_count": 12
   },
   {
    "model": "hgb_features",
-   "mase_mean": 0.28716221688837895,
-   "mase_std": 0.1129622977101067,
-   "mase_count": 11,
-   "crps_mean": 451.1089438581425,
-   "crps_std": 168.98880078866324,
-   "crps_count": 11
+   "mase_mean": 0.3137704849637047,
+   "mase_std": 0.13786819058332642,
+   "mase_count": 12,
+   "crps_mean": 466.1303386633426,
+   "crps_std": 180.55965420394966,
+   "crps_count": 12
   },
   {
    "model": "ridge_features",
-   "mase_mean": 0.28880133142936915,
-   "mase_std": 0.0854591736842318,
-   "mase_count": 11,
-   "crps_mean": 495.12491341879246,
-   "crps_std": 170.70283054709367,
-   "crps_count": 11
+   "mase_mean": 0.298322866401379,
+   "mase_std": 0.08874233067131257,
+   "mase_count": 12,
+   "crps_mean": 505.0755242150955,
+   "crps_std": 165.88283064740327,
+   "crps_count": 12
   },
   {
    "model": "timestral_209m",
-   "mase_mean": 0.16055327483456136,
-   "mase_std": 0.05262363251541761,
-   "mase_count": 11,
-   "crps_mean": 294.5887656081031,
-   "crps_std": 78.07216851243754,
-   "crps_count": 11
+   "mase_mean": 0.1666151855012513,
+   "mase_std": 0.05500725189275074,
+   "mase_count": 12,
+   "crps_mean": 303.9398310892938,
+   "crps_std": 83.60220523547274,
+   "crps_count": 12
   },
   {
    "model": "xgb_features",
-   "mase_mean": 0.2882909107989395,
-   "mase_std": 0.11298661114862996,
-   "mase_count": 11,
-   "crps_mean": 461.7319036814342,
-   "crps_std": 182.276230288296,
-   "crps_count": 11
+   "mase_mean": 0.2941594802517619,
+   "mase_std": 0.11743040212237431,
+   "mase_count": 12,
+   "crps_mean": 488.0448635998991,
+   "crps_std": 213.34475282815862,
+   "crps_count": 12
+  },
+  {
+   "model": "rte_prevision_j1",
+   "mase_mean": 0.4741918242050461,
+   "mase_std": 0.2520738096652546,
+   "mase_count": 12,
+   "crps_mean": 769.4576222834243,
+   "crps_std": 221.16634101001566,
+   "crps_count": 12
   },
   {
    "model": "timestral_lora_209m",
-   "mase_mean": 0.31099026255621154,
-   "mase_std": 0.41106512992653366,
-   "mase_count": 11,
-   "crps_mean": 549.4894064825827,
-   "crps_std": 712.0093621019112,
-   "crps_count": 11
+   "mase_mean": 0.17434578993122085,
+   "mase_std": 0.06566802758143662,
+   "mase_count": 12,
+   "crps_mean": 305.2469895504217,
+   "crps_std": 116.2608013964251,
+   "crps_count": 12
   }
  ],
  "tuning": {

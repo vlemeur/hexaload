@@ -399,14 +399,23 @@ def fetch_openmeteo_month(
         payload = [payload]
     records: list[dict[str, Any]] = []
     for point in payload:
+        # Open-Meteo snaps response coordinates to the model's native grid
+        # (e.g. 41.52604 for a requested 41.5): record the REQUESTED point so
+        # cache files stay on the france_grid() that grid_weights.csv keys on.
+        resp_la, resp_lo = point.get("latitude"), point.get("longitude")
+        if resp_la is None or resp_lo is None:
+            raise FetchError("openmeteo response point without coordinates")
+        req_la, req_lo = min(
+            points, key=lambda p: (p[0] - resp_la) ** 2 + (p[1] - resp_lo) ** 2
+        )
         hourly_data = point.get("hourly", {})
         times = hourly_data.get("time", [])
         var_keys = [k for k in hourly_data if k != "time"]
         for i, t in enumerate(times):
             record: dict[str, Any] = {
                 "time": t,
-                "latitude": point.get("latitude"),
-                "longitude": point.get("longitude"),
+                "latitude": req_la,
+                "longitude": req_lo,
                 "model": model,
             }
             for key in var_keys:
