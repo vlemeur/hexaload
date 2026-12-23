@@ -108,7 +108,9 @@ def test_inject_lora_freezes_base() -> None:
 
 def test_fit_trains_adapters_and_predicts(patched: FakePipe) -> None:
     X, y = make_xy()
-    m = tiny().fit(y, X)
+    # disjoint train/test: predicting inside the fit context is leakage and
+    # the contiguity assert (gap <= 0) forbids it
+    m = tiny().fit(y.iloc[:-24], X.iloc[:-24])
     head = patched.model.head
     assert isinstance(head, LoRALinear)
     assert not head.base.weight.requires_grad
@@ -254,7 +256,7 @@ def test_adapter_load_mode_skips_training(
     # default lora_r=8 in the constructor: the rank must come from the config
     m = TimestralLoRA(adapter_path=str(adapter_file), device="cpu", context_hours=48)
     X, y = make_xy()
-    m.fit(y, X)  # must not call finetune_lora
+    m.fit(y.iloc[:-8], X.iloc[:-8])  # must not call finetune_lora; disjoint test tail
     head = patched.model.head
     assert isinstance(head, LoRALinear)
     assert head.lora_A.shape[0] == 4  # injected with the adapter's own rank

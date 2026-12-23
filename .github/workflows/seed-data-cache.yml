@@ -40,7 +40,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      # Same monthly key scheme as forecast.yml so its restore finds this entry.
+      # Plain monthly key: forecast.yml restores it via its second
+      # restore-keys prefix (hexaload-data-<os>-) when no daily run-suffixed
+      # save exists yet for the month.
       - name: Cache key — one data cache per UTC month
         id: month
         run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"

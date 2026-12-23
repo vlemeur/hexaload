@@ -166,3 +166,63 @@ def test_month_key_is_current():
     assert month_key_is_current("2026-11", now)
     assert not month_key_is_current("2026-10", now)
     assert not month_key_is_current("2026-12", now)
+
+
+def test_month_key_is_hot_trailing_window():
+    from datetime import UTC, datetime
+
+    from hexaload.data.fetch import month_key_is_hot
+
+    now = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
+    # current month is always hot
+    assert month_key_is_hot("2026-12", now, trailing_days=45)
+    # previous month overlaps the 45-day trailing window (Nov 8 -> Dec 23):
+    # this is what heals a mid-month hole like 2026-11-27..30
+    assert month_key_is_hot("2026-11", now, trailing_days=45)
+    # two months back is cold
+    assert not month_key_is_hot("2026-10", now, trailing_days=45)
+    # trailing_days=0 keeps the old behaviour (current month only)
+    assert not month_key_is_hot("2026-11", now, trailing_days=0)
+    assert month_key_is_hot("2026-12", now, trailing_days=0)
+
+
+def test_effective_as_of_clamps_to_data_availability():
+    from hexaload.backtest.recursive import effective_as_of
+
+    idx = pd.date_range("2026-12-01", periods=24 * 10, freq="h", tz="UTC")
+    y = pd.Series(50_000.0, index=idx)
+    # nominal freeze inside the data: no clamp
+    as_of = cast(pd.Timestamp, pd.Timestamp("2026-12-05 11:00", tz="UTC"))
+    eff, gap = effective_as_of(as_of, y)
+    assert eff == as_of and gap == 0.0
+    # nominal freeze after the data end (early cron): clamp + gap reported
+    as_of_late = cast(pd.Timestamp, pd.Timestamp("2026-12-15 11:00", tz="UTC"))
+    eff, gap = effective_as_of(as_of_late, y)
+    assert eff == idx[-1]
+    assert gap == pytest.approx((as_of_late - idx[-1]) / pd.Timedelta(hours=1))
+    # no valid actuals at or before as_of -> loud failure
+    with pytest.raises(ValueError, match="no valid actuals"):
+        effective_as_of(cast(pd.Timestamp, pd.Timestamp("2026-11-01", tz="UTC")), y)
+
+
+def test_forecast_refuses_to_serve_on_holed_target_data(
+    tmp_path, synthetic_processed, monkeypatch
+):
+    # punch a 96 h hole in the synthetic actuals, inside the 45-day guard window
+    y, ref, wx, src = backtest_load.load_targets()
+    hole = pd.date_range("2026-10-10", periods=96, freq="h", tz="UTC")
+    y_holed = y.drop(index=hole)
+    monkeypatch.setattr(forecast, "load_targets", lambda: (y_holed, ref, wx, src))
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "forecast.py",
+            "--date",
+            "2026-10-20",
+            "--models",
+            "ridge_features",
+            "--no-live-weather",
+        ],
+    )
+    with pytest.raises(SystemExit, match="holed target data"):
+        forecast.main()

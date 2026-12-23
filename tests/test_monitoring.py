@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -90,3 +91,33 @@ def test_daily_scores_and_status(tmp_path):
     assert st2["status"] == "fallback" and st2["degraded_inputs"]
     st3 = compute_status(tmp_path / "empty", rte_available=True)
     assert st3["status"] == "none"
+
+
+def test_find_data_holes_tolerates_dst_and_flags_real_holes():
+    from hexaload.monitoring import find_data_holes
+
+    idx = pd.date_range("2026-10-20", periods=24 * 40, freq="h", tz="UTC")
+    y = pd.Series(50_000.0, index=idx)
+    # DST fall-back style gap (one missing row -> 2 h diff): tolerated
+    y_dst = y.drop(index=cast(pd.Timestamp, pd.Timestamp("2026-10-25 00:00", tz="UTC")))
+    assert find_data_holes(y_dst, since=idx[0]) == []
+    # a real 96-row hole is flagged
+    hole = pd.date_range("2026-11-10", periods=96, freq="h", tz="UTC")
+    y_holed = y.drop(index=hole)
+    holes = find_data_holes(y_holed, since=idx[0])
+    assert len(holes) == 1 and "h missing" in holes[0]
+    # the `since` filter excludes older holes
+    since = cast(pd.Timestamp, pd.Timestamp("2026-11-20", tz="UTC"))
+    assert find_data_holes(y_holed, since=since) == []
+
+
+def test_compute_status_extra_degraded_forces_fallback(tmp_path):
+    fdir = tmp_path / "forecasts"
+    fdir.mkdir()
+    (fdir / "2026-11-25.json").write_text(json.dumps({"date": "2026-11-25"}))
+    (fdir / "index.json").write_text(json.dumps({"dates": ["2026-11-25"]}))
+    st = compute_status(
+        fdir, rte_available=True, extra_degraded=["target data hole: x"]
+    )
+    assert st["status"] == "fallback"
+    assert st["degraded_inputs"] == ["target data hole: x"]

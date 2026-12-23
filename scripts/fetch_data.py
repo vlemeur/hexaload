@@ -3,8 +3,11 @@
 The eco2mix national series is fetched across the cons-def -> temps-réel feed
 switch (2026-08-31) automatically: one command covers any [start, end) range.
 The real-time feed keeps only ~85 days, so re-run this regularly to archive
-the tail. VPN OFF when fetching ODRE/RTE: the ODRE WAF resets TLS handshakes
-from some VPN exit IPs. Examples:
+the tail. Months overlapping the last ``--trailing-days`` days (default 45)
+are ALWAYS re-fetched, even when cached: monthly cache files freeze at their
+last save, and a mid-month hole (missed fetch, failed CI cache save) would
+otherwise persist forever. VPN OFF when fetching ODRE/RTE: the ODRE WAF resets
+TLS handshakes from some VPN exit IPs. Examples:
     uv run python scripts/fetch_data.py --source all --to 2026-12-01
     uv run python scripts/fetch_data.py --source openmeteo
     uv run python scripts/fetch_data.py --offline
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -62,6 +66,14 @@ def _parse_args() -> argparse.Namespace:
         "--refresh", action="store_true", help="re-fetch months already cached"
     )
     parser.add_argument(
+        "--trailing-days",
+        type=int,
+        default=int(os.environ.get("HEXALOAD_TRAILING_DAYS", "45")),
+        help="re-fetch months overlapping the last N days on every run, even "
+        "when cached (heals mid-month holes; keep <= 45, TR retention ~85 "
+        "days). Env override: HEXALOAD_TRAILING_DAYS. Default: 45",
+    )
+    parser.add_argument(
         "--offline", action="store_true", help="no network; replay the cache only"
     )
     parser.add_argument("--skip-validate", action="store_true")
@@ -103,7 +115,12 @@ def main() -> int:
             if not args.offline:
                 if args.dataset == DEFAULT_DATASET:
                     files = fetch_eco2mix(
-                        start, end, args.cache_dir, refresh=args.refresh, progress=True
+                        start,
+                        end,
+                        args.cache_dir,
+                        refresh=args.refresh,
+                        trailing_days=args.trailing_days,
+                        progress=True,
                     )
                 else:
                     files = fetch_dataset(
@@ -112,6 +129,7 @@ def main() -> int:
                         end,
                         args.cache_dir,
                         refresh=args.refresh,
+                        trailing_days=args.trailing_days,
                         progress=True,
                     )
                 logging.info("%s: cache covers %d monthly files", source, len(files))
@@ -126,6 +144,7 @@ def main() -> int:
                     end,
                     args.cache_dir,
                     refresh=args.refresh,
+                    trailing_days=args.trailing_days,
                     progress=True,
                 )
                 logging.info("%s: cache covers %d monthly files", source, len(files))

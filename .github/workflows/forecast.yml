@@ -75,8 +75,14 @@ jobs:
         id: hf-cache
         with:
           path: ~/.cache/huggingface
-          key: hf-weights-${{ runner.os }}-v1
-          restore-keys: hf-weights-${{ runner.os }}-
+          # Run-suffixed keys: cache entries are immutable and concurrent
+          # runs raced on the same key ("Unable to reserve cache"), so saves
+          # failed and restores pinned every run to the oldest entry. The
+          # exact key never matches; the prefixes restore the MOST RECENT save.
+          key: hf-weights-${{ runner.os }}-v1-${{ github.run_id }}
+          restore-keys: |
+            hf-weights-${{ runner.os }}-v1-
+            hf-weights-${{ runner.os }}-
       - name: Pick the freeze mode from the Paris hour (a run is never skipped)
         id: guard
         run: |
@@ -112,8 +118,13 @@ jobs:
         id: data-cache
         with:
           path: data/cache
-          key: hexaload-data-${{ runner.os }}-${{ steps.month.outputs.month }}
-          restore-keys: hexaload-data-${{ runner.os }}-
+          # Run-suffixed exact key (never matches): the prefixes below restore
+          # the MOST RECENT save. A plain monthly exact key would pin every run
+          # to the stale seed entry forever.
+          key: hexaload-data-${{ runner.os }}-${{ steps.month.outputs.month }}-${{ github.run_id }}
+          restore-keys: |
+            hexaload-data-${{ runner.os }}-${{ steps.month.outputs.month }}-
+            hexaload-data-${{ runner.os }}-
       # Refresh the data cache (incremental monthly cache; the current month
       # is always re-fetched), rebuild processed data + features. If the fetch
       # fails (e.g. Open-Meteo 429 from a shared CI egress IP), fall back to
@@ -138,8 +149,9 @@ jobs:
             exit 1
           fi
       # Save the data cache AFTER the fetch (a single actions/cache step would
-      # save the path before the fetch populates it). Same key as the restore;
-      # the save is skipped when the key already exists (entries are immutable).
+      # save the path before the fetch populates it). Unique key per run:
+      # entries are immutable, so a shared monthly key made every save after
+      # the first fail — the cache froze and mid-month holes persisted.
       # always(): an `if` without a status-check function gets an implicit
       # success(), so without always() the save would be SKIPPED when the fetch
       # step fails — we want the partial cache saved exactly then.
@@ -148,7 +160,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: data/cache
-          key: hexaload-data-${{ runner.os }}-${{ steps.month.outputs.month }}
+          key: hexaload-data-${{ runner.os }}-${{ steps.month.outputs.month }}-${{ github.run_id }}
       - name: Rebuild features
         if: ${{ success() && steps.update.outputs.status }}
         run: uv run --locked python scripts/build_features.py
@@ -184,13 +196,13 @@ jobs:
           HF_HUB_OFFLINE: "0"
           TARGET_DATE: "${{ inputs.date }}"
       # Save the HF cache AFTER the forecast downloaded the weights (same
-      # restore-early/save-late split as the data cache).
+      # restore-early/save-late split as the data cache, unique key per run).
       - name: Save HF model weights
         if: ${{ success() && steps.update.outputs.status }}
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/huggingface
-          key: hf-weights-${{ runner.os }}-v1
+          key: hf-weights-${{ runner.os }}-v1-${{ github.run_id }}
       # Score the published forecasts vs actuals + CUSUM drift -> JSON push
       - name: Monitoring (daily scores + status)
         if: ${{ success() && steps.update.outputs.status }}

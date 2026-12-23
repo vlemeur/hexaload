@@ -229,3 +229,34 @@ def test_build_weather_dataset_end_to_end():
     assert hourly.iloc[0]["relative_humidity_2m_pct"] == pytest.approx(70.0)
     assert hourly.iloc[0]["pressure_msl_hpa"] == pytest.approx(1010.0)
     assert hourly.iloc[0]["precipitation_mm"] == pytest.approx(1.0)
+
+
+def test_fetch_dataset_refetches_months_in_trailing_window(tmp_path, monkeypatch):
+    """0b regression: a cached month overlapping the trailing window is
+    re-fetched even when present in the manifest — this is what heals
+    mid-month holes left by a frozen cache file (2026-11-27..30)."""
+    from hexaload.data.fetch import fetch_dataset
+
+    client = fetch.HttpClient(min_interval_s=0.0)
+    calls: list[dict] = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(dict(params or {}))
+        return _fake_response({"results": [], "total_count": 0})
+
+    monkeypatch.setattr(client.session, "get", fake_get)
+    may = datetime(2026, 5, 1, tzinfo=UTC)
+    jul = datetime(2026, 7, 1, tzinfo=UTC)
+    # first pass (now mid-June): both months fetched
+    fetch_dataset(
+        "ds", may, jul, tmp_path, client=client, now=datetime(2026, 6, 15, tzinfo=UTC)
+    )
+    assert len(calls) == 2
+    calls.clear()
+    # second pass, now in December, no trailing window: both cold -> cache hits
+    now = datetime(2026, 12, 23, 8, 0, tzinfo=UTC)
+    fetch_dataset("ds", may, jul, tmp_path, client=client, now=now, trailing_days=0)
+    assert calls == []
+    # third pass with a trailing window reaching back to May: re-fetched
+    fetch_dataset("ds", may, jul, tmp_path, client=client, now=now, trailing_days=250)
+    assert len(calls) == 2
